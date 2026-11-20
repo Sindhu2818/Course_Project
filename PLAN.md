@@ -23,7 +23,7 @@ Shared live checklist: https://claude.ai/artifact/YTUXgqjBWGgbi6ojHjM3e1 (tick b
 
 - Everyone commits their own work. Graders read `git log` to see who did what.
 - Imperative commit messages that say what changed, e.g. "Add heartbeat timeout to worker table". Never "fix" or "changes".
-- No AI agents touching the code. A chat window for explanations is fine.
+- AI agents are allowed on the code (per the updated course spec). Whoever uses one still reviews, understands and commits the work under their own name.
 - Test discovery on a personal hotspot only, with a team-specific `-discovery-port`.
 - Strict-TA tests with `sudo`, so run every integration test with sudo too.
 
