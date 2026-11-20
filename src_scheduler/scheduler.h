@@ -1,0 +1,161 @@
+#ifndef SCHEDULER_H
+#define SCHEDULER_H
+/*
+ * Scheduler-wide types and tables.
+ *
+ * The job struct carries every field any later section needs (deps, groups,
+ * preemption, cron, caching, checkpoints, telemetry), so nothing frozen has to
+ * be reopened later. Fields for unbuilt sections just stay at their defaults.
+ */
+#include <limits.h>
+#include <stddef.h>
+#include "protocol.h"
+
+#ifndef PATH_MAX
+#define PATH_MAX 4096
+#endif
+
+/* ---- tunables straight from the spec ---- */
+#define MAX_QUEUED_JOBS      1024     /* §4A bounded queue; re-queued jobs bypass it */
+#define MAX_ATTEMPTS         3        /* §4C retry limit before FAILED_PERMANENT */
+#define AGING_INTERVAL_MS    10000    /* §4B +1 effective priority per 10 s waiting */
+#define SCHED_TICK_MS        1000     /* §4A scheduling pass at least once a second */
+#define HEARTBEAT_MS         2000     /* §4C worker heartbeat period */
+#define SUSPECT_AFTER_MISSES 1        /* §4C ALIVE -> SUSPECTED */
+#define DEAD_AFTER_MISSES    3        /* §4C SUSPECTED -> DEAD (~6 s) */
+#define FIRST_WORKER_ID      1001     /* §2B */
+#define FIRST_JOB_ID         1
+#define HASH_HEX_LEN         64       /* SHA-256 hex digest (§13) */
+#define REASON_LEN           160
+
+typedef enum { ALGO_FIFO, ALGO_PRIORITY } sched_algo_t;
+
+struct logbuf;                        /* §6 per-job output ring buffer, defined in logbuf.c */
+
+typedef struct job {
+    int          id;
+    job_state_t  state;
+
+    /* owner (§3): events go only to the submitting client */
+    char         owner[MAX_USERNAME_LEN + 1];
+    int          owner_conn;          /* connection id of the submitter, -1 if gone */
+
+    /* request (§3 submit flags) */
+    int          cores;
+    int          ram_mb;
+    int          gpu;
+    int          time_limit_s;
+    int          prio;                /* 1 (highest) .. 3 */
+    char         binary[PATH_MAX];    /* path as submitted, or bare command name */
+    int          is_path_cmd;         /* 1 = found in PATH, no file transfer (§1) */
+
+    /* scheduling (§4) */
+    long         submit_ms;           /* submission time: FIFO order and tiebreak */
+    long         queued_since_ms;     /* aging baseline (§4B) */
+    long         start_ms;
+    long         end_ms;
+    int          worker_id;           /* 0 = not assigned */
+    int          attempts;            /* worker-death retries used (§4C) */
+    int          exclude_worker;      /* skip this worker if another qualifies (§14), 0 = none */
+
+    /* outcome (§5E) */
+    int          exit_code;
+    int          term_signal;
+    char         reason[REASON_LEN];
+
+    /* dependencies and groups (§8) */
+    int         *deps;                /* job ids this one waits on */
+    int          ndeps;
+    int          group_id;            /* 0 = no group */
+
+    /* preemption (§10) */
+    int          preemptible;
+    int          preempted_for;       /* victim: id of the priority-1 job it made room for */
+
+    /* cron (§12) */
+    int          cron_id;             /* template this copy came from, 0 = not cron */
+    int          cron_run;
+
+    /* executable caching (§13) */
+    char         bin_hash[HASH_HEX_LEN + 1];
+
+    /* checkpoints (§14) */
+    void        *ckpt_data;
+    size_t       ckpt_len;
+    int          ckpt_seq;
+    long         ckpt_ms;
+
+    /* live telemetry from heartbeats (§5D) */
+    long         rss_kb;
+    long         peak_rss_kb;
+    long         cpu_ms;
+    long         page_faults;
+
+    struct logbuf *log;               /* §6 */
+} job_t;
+
+typedef struct worker {
+    int            id;
+    int            conn;              /* connection id, -1 once disconnected */
+    char           addr[64];
+    worker_state_t state;
+
+    /* capacity as advertised at registration */
+    int            cores, ram_mb, gpu;
+    /* what is still unallocated */
+    int            free_cores, free_ram_mb, free_gpu;
+
+    /* load (§4D), from heartbeats */
+    int            cpu_pct;
+    int            njobs;
+
+    /* heartbeats (§4C) */
+    long           last_hb_ms;
+    int            missed_hb;
+
+    /* preemption hold (§10): resources freed by victims, reserved for one job */
+    int            held_for_job;      /* 0 = no hold */
+    int            held_cores, held_ram_mb, held_gpu;
+
+    /* binaries this worker has cached (§13) */
+    char         (*hashes)[HASH_HEX_LEN + 1];
+    int            nhashes;
+} worker_t;
+
+typedef struct {
+    int           port;
+    int           discovery_port;
+    sched_algo_t  algo;
+    int           listen_fd;
+} sched_config_t;
+
+extern sched_config_t g_cfg;
+
+/* util */
+long        now_ms(void);                       /* monotonic milliseconds */
+const char *algo_name(sched_algo_t a);
+
+/* jobs.c: table of every job ever submitted, indexed by id */
+void   jobs_init(void);
+job_t *job_create(const char *owner, int owner_conn); /* new QUEUED job with the next id, or NULL */
+job_t *job_find(int id);                        /* NULL if no such job */
+int    jobs_count(void);                        /* total jobs ever created */
+int    jobs_queued_count(void);                 /* jobs counted against MAX_QUEUED_JOBS */
+int    job_effective_prio(const job_t *j, long now);
+void   job_set_state(job_t *j, job_state_t s);
+void   jobs_free_all(void);
+
+/* workers.c: table of every worker ever registered, indexed by id */
+void      workers_init(void);
+worker_t *worker_add(int conn, const char *addr, int cores, int ram_mb, int gpu);
+worker_t *worker_find(int id);
+int       workers_count(void);
+int       worker_fits(const worker_t *w, const job_t *j); /* ALIVE + enough free resources */
+void      worker_allocate(worker_t *w, const job_t *j);
+void      worker_release(worker_t *w, const job_t *j);
+void      workers_free_all(void);
+
+/* loop.c */
+int  sched_run(void);                           /* returns exit status */
+
+#endif

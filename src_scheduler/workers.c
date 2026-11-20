@@ -1,0 +1,80 @@
+/* Worker table (§2B, §4C). A reconnecting worker registers again under a new
+ * ID, so entries are never reused; a gone worker just stays DEAD.
+ * Worker N lives at index N - FIRST_WORKER_ID. */
+#include "scheduler.h"
+#include <stdlib.h>
+#include <string.h>
+
+static worker_t **workers;
+static int        nworkers, cap;
+
+void workers_init(void) {
+    workers = NULL;
+    nworkers = cap = 0;
+}
+
+worker_t *worker_add(int conn, const char *addr, int cores, int ram_mb, int gpu) {
+    if (nworkers == cap) {
+        int ncap = cap ? cap * 2 : 16;
+        worker_t **n = realloc(workers, (size_t)ncap * sizeof *n);
+        if (!n) return NULL;
+        workers = n;
+        cap = ncap;
+    }
+    worker_t *w = calloc(1, sizeof *w);
+    if (!w) return NULL;
+
+    w->id = FIRST_WORKER_ID + nworkers;
+    w->conn = conn;
+    strncpy(w->addr, addr ? addr : "?", sizeof w->addr - 1);
+    w->state = WORKER_ALIVE;
+    w->cores = w->free_cores = cores;
+    w->ram_mb = w->free_ram_mb = ram_mb;
+    w->gpu = w->free_gpu = gpu;
+    w->last_hb_ms = now_ms();
+
+    workers[nworkers++] = w;
+    return w;
+}
+
+worker_t *worker_find(int id) {
+    int i = id - FIRST_WORKER_ID;
+    return (i >= 0 && i < nworkers) ? workers[i] : NULL;
+}
+
+int workers_count(void) { return nworkers; }
+
+/* §4B match step: only ALIVE workers with enough free cores, RAM and GPUs. */
+int worker_fits(const worker_t *w, const job_t *j) {
+    return w->state == WORKER_ALIVE
+        && w->free_cores  >= j->cores
+        && w->free_ram_mb >= j->ram_mb
+        && w->free_gpu    >= j->gpu;
+}
+
+void worker_allocate(worker_t *w, const job_t *j) {
+    w->free_cores  -= j->cores;
+    w->free_ram_mb -= j->ram_mb;
+    w->free_gpu    -= j->gpu;
+    w->njobs++;
+}
+
+void worker_release(worker_t *w, const job_t *j) {
+    w->free_cores  += j->cores;
+    w->free_ram_mb += j->ram_mb;
+    w->free_gpu    += j->gpu;
+    if (w->njobs > 0) w->njobs--;
+    /* never hand back more than the worker advertised */
+    if (w->free_cores  > w->cores)  w->free_cores  = w->cores;
+    if (w->free_ram_mb > w->ram_mb) w->free_ram_mb = w->ram_mb;
+    if (w->free_gpu    > w->gpu)    w->free_gpu    = w->gpu;
+}
+
+void workers_free_all(void) {
+    for (int i = 0; i < nworkers; i++) {
+        free(workers[i]->hashes);
+        free(workers[i]);
+    }
+    free(workers);
+    workers_init();
+}
