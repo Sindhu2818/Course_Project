@@ -1,0 +1,5 @@
+*.o
+/scheduler
+/worker
+/client
+/fake_scheduler
