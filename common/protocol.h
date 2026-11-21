@@ -43,6 +43,9 @@ typedef enum {
     MSG_LOGS_REQ,          /* "<job_id> <follow 0|1>" */
     MSG_LOGS_STOP,         /* "<job_id>"  client pressed Ctrl+C while following */
     MSG_CANCEL_REQ,        /* "<job_id>" */
+    MSG_CRONS_REQ,         /* "" (§12) */
+    MSG_CANCEL_CRON_REQ,   /* "<template_id>" (§12) */
+    MSG_MIGRATE_REQ,       /* "<job_id>" (§14) */
 
     /* ---------------- scheduler -> client ---------------- */
     MSG_HELLO_OK,          /* "" */
@@ -52,17 +55,26 @@ typedef enum {
     MSG_SUBMIT_REJECT,     /* "QUEUE_FULL" or "<reason text>" */
     MSG_STATUS_RESP,       /* ready-to-print multi-line text */
     MSG_CANCEL_RESP,       /* "<text>" */
+    MSG_CRONS_RESP,        /* ready-to-print multi-line table (§12) */
+    MSG_CANCEL_CRON_RESP,  /* "<text>" (§12) */
+    MSG_MIGRATE_RESP,      /* "<text>" (§14) */
     MSG_LOGS_DATA,         /* raw bytes of job output */
     MSG_LOGS_END,          /* "<job_id> <job_finished 0|1>"  1 = job is done (print footer) */
     MSG_EVENT,             /* "<text>"  pushed any time; client prefixes "[Event] " */
 
-    /* ---------------- worker <-> scheduler (agree on these with A and B) ---------------- */
+    /* ---------------- worker <-> scheduler (frozen Day 1) ---------------- */
     MSG_REGISTER_WORKER,   /* "cores=4 ram=2048 gpu=1" */
     MSG_REGISTER_OK,       /* "<worker_id>" */
-    MSG_HEARTBEAT,         /* "cpu=12 jobs=1" (+ per-job telemetry lines later) */
-    MSG_ASSIGN_JOB,        /* job description + binary info */
+    MSG_HEARTBEAT,         /* "cpu=12 jobs=1\njob=<id> rss_kb=<n> cpu_ms=<n> faults=<n>\n..." */
+    MSG_ASSIGN_JOB,        /* "id=<id> cores=<c> ram=<MB> gpu=<g> time=<s> path_cmd=<0|1> cached=<0|1> hash=<hex> cmd=<name>\n<raw binary bytes>" */
     MSG_JOB_OUTPUT,        /* "<job_id>\n<raw bytes>" */
-    MSG_JOB_DONE           /* "<job_id> <exit info>" */
+    MSG_JOB_DONE,          /* "id=<id> state=<COMPLETED|FAILED> exit=<code> sig=<sig> peak_rss_kb=<n> cpu_ms=<n> faults=<n>\n<reason>" */
+    MSG_CANCEL_JOB,        /* "<job_id>[ <reason>]"  scheduler -> worker (§5C, §10) */
+    MSG_DRAIN,             /* ""  worker -> scheduler (§9) */
+    MSG_CACHE_HAVE,        /* "<hash1> <hash2> ..."  worker -> scheduler (§13) */
+    MSG_CACHE_MISS,        /* "<job_id> <hash>"  worker -> scheduler (§13) */
+    MSG_CHECKPOINT,        /* "<job_id> <seq>\n<raw checkpoint bytes>"  worker <-> scheduler (§14) */
+    MSG_MIGRATE            /* "<job_id>"  scheduler -> worker: SIGTERM then SIGKILL after 2 s (§14) */
 } msg_type_t;
 
 #endif
