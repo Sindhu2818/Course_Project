@@ -3,3 +3,11 @@
 /worker
 /client
 /fake_scheduler
+/tests/progs/hello
+/tests/progs/infinite_loop
+/tests/progs/sleeper
+/tests/progs/mem_leak
+/tests/progs/segfault
+/tests/progs/fpe
+/tests/progs/writes_home
+/tests/progs/checkpoint_counter
