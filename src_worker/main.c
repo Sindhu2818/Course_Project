@@ -119,14 +119,13 @@ static void clamp_capacity(void) {
 }
 
 /* Discovery first; the command-line address is only a fallback (§2B, §2C).
- * Returns 0 with ip/port filled, -1 if nothing usable (or interrupted). */
+ * Returns 0 with ip/port filled, -1 if nothing usable. */
 static int find_scheduler(char *ip, size_t ip_len, int *port) {
     log_line(WORKER_TAG, "Looking for scheduler via UDP discovery (port %d)...", g_wcfg.discovery_port);
-    if (discover_scheduler_ex(g_wcfg.discovery_port, ip, ip_len, port, &g_stop) == 0) {
+    if (discover_scheduler(g_wcfg.discovery_port, ip, ip_len, port) == 0) {
         log_line(WORKER_TAG, "Scheduler found at %s:%d.", ip, *port);
         return 0;
     }
-    if (g_stop) return -1;
     if (!g_wcfg.has_fallback) {
         fprintf(stderr, "Error: no discovery reply and no fallback <scheduler_ip> <scheduler_port> given.\n");
         return -1;
@@ -162,17 +161,17 @@ int main(int argc, char **argv) {
     if (parse_args(argc, argv) < 0) { usage(argv[0]); return 1; }
 
     net_init();
-    install_signals();
     clamp_capacity();
     log_line(WORKER_TAG, "Capacity to offer: %d core(s), %d MB RAM, %d GPU.",
              g_wcfg.cores, g_wcfg.ram_mb, g_wcfg.gpu);
 
     char ip[64];
     int port = 0;
-    if (find_scheduler(ip, sizeof ip, &port) < 0) {
-        if (g_stop) { log_line(WORKER_TAG, "Interrupted during discovery. Exiting."); return 0; }
-        return 1;
-    }
+    if (find_scheduler(ip, sizeof ip, &port) < 0) return 1;
+
+    /* Our handlers go in only now. Discovery (shared code, up to 6 s) cannot be
+     * interrupted, so until here the default Ctrl+C action ends the worker at once. */
+    install_signals();
 
     log_line(WORKER_TAG, "Day 1 skeleton: not connecting yet. Type 'drain' or press Ctrl+C to exit.");
 
