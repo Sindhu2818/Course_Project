@@ -24,7 +24,7 @@ Shared live checklist: https://claude.ai/artifact/YTUXgqjBWGgbi6ojHjM3e1 (tick b
 - Everyone commits their own work. Graders read `git log` to see who did what.
 - Imperative commit messages that say what changed, e.g. "Add heartbeat timeout to worker table". Never "fix" or "changes".
 - AI agents are allowed on the code (per the updated course spec). Whoever uses one still reviews, understands and commits the work under their own name.
-- Test discovery on a personal hotspot only, with a team-specific `-discovery-port`.
+- Test discovery on a personal hotspot only, with our team discovery port: always pass `-discovery-port 6890` to scheduler, worker and client. The built-in default stays 9999, as §2A requires.
 - Strict-TA tests with `sudo`, so run every integration test with sudo too.
 
 ## Daily routine (everyone, every day)
@@ -44,12 +44,13 @@ Shared live checklist: https://claude.ai/artifact/YTUXgqjBWGgbi6ojHjM3e1 (tick b
 - [ ] Agree on the `poll()` event-loop model for scheduler and worker
 - [ ] Freeze worker↔scheduler payloads in `protocol.h`: REGISTER, HEARTBEAT (+telemetry), ASSIGN_JOB, JOB_OUTPUT, JOB_DONE; reserve CANCEL_JOB, DRAIN, CACHE_HAVE/MISS, CHECKPOINT, MIGRATE
 - [ ] Add `scheduler` and `worker` targets to the Makefile
-- [ ] Pick a team discovery port and a branch/PR workflow
+- [x] Pick a team discovery port: **6890**
+- [ ] Pick a branch/PR workflow
 
 **Hitesh**
-- [ ] `src_scheduler/` skeleton: argv parsing (port, FIFO|PRIORITY, `-discovery-port`) (§2A)
-- [ ] Job struct with every field for later sections, plus a job table
-- [ ] Worker table struct (state, capacity, free resources, cpu%, missed heartbeats)
+- [x] `src_scheduler/` skeleton: argv parsing (port, FIFO|PRIORITY, `-discovery-port`) (§2A)
+- [x] Job struct with every field for later sections, plus a job table
+- [x] Worker table struct (state, capacity, free resources, cpu%, missed heartbeats)
 
 **Pavan**
 - [ ] `src_worker/` skeleton: argv parsing, `-cores`/`-ram` clamping with warnings (sysconf; HW_MEMSIZE on Mac) (§2B)
