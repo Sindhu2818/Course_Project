@@ -1,0 +1,45 @@
+# Team TODO: extra items outside PLAN.md
+
+Things that came up while reviewing Day 1 and building Day 2 that aren't
+checkboxes in PLAN.md. Tick them here (or delete the line) when done.
+
+_Last updated: 22 Nov 2026 (Hitesh)_
+
+## Everyone
+
+- [ ] **Discovery port 6890.** Always pass `-discovery-port 6890` to `scheduler`, `worker` and `client`. Don't change `DEFAULT_DISCOVERY_PORT`: §2A says the default must stay 9999.
+- [ ] **Agree a branch/PR workflow** at standup (still open from Day 1). PLAN.md says `common/protocol.h` changes go through a PR someone else reviews, but the protocol freeze and later protocol.h edits went straight to `main`.
+- [ ] **Commit messages:** imperative and descriptive, e.g. "Add heartbeat timeout to worker table". The spec says badly written commits are penalised. `1c33486 small changes` is already pushed, so don't rewrite history; just avoid it from now on.
+- [ ] **Run `python3 tests/sched_day2.py` before pushing** anything that touches the scheduler or `protocol.h`. It starts its own scheduler and checks login, nodes, status, submit and QUEUE_FULL. If you add a message type to `msg_type_t`, update the `NAMES` list at the top of the script to match.
+- [ ] **`git pull --rebase` before starting work.** Three of us edited the `SCHED`/`WORKER_OBJS` lines of the Makefile on the same day and it conflicted.
+
+## Pavan
+
+- [ ] **Tick your Day 1 boxes in PLAN.md.** The worker skeleton, clamping, discovery fallback and stdin reader are all done and pushed.
+- [ ] **Worker → scheduler registration format** (the scheduler side is live now):
+  - send `MSG_REGISTER_WORKER` with payload `cores=<n> ram=<MB> gpu=<n>`
+  - you get `MSG_REGISTER_OK` with payload `<worker_id>` (1001, 1002, ...), or `MSG_ERROR` + close if a value is bad
+  - then send `MSG_HEARTBEAT` every 2 s: `cpu=<0-100> jobs=<n>` on the first line (per-job telemetry lines later)
+- [ ] **Worker sockets:** the scheduler sends frames whenever it likes (ASSIGN_JOB, later CANCEL_JOB/MIGRATE), so read the scheduler socket inside the `poll()` loop, not with a blocking `recv_msg()` somewhere else.
+- [ ] **Optional:** Ctrl+C during the first ~6 s of discovery kills the worker at once (your `1c33486` change). That's fine for now. Revisit when §9 makes Ctrl+C mean "drain".
+
+## Sindhu
+
+- [ ] **`sched_send_assign_job()` must not use `send_msg()` on a raw fd.** Scheduler sockets are non-blocking now (§4A), so a large binary would fail halfway with EAGAIN and corrupt the stream. Use the buffered writer instead:
+  ```c
+  conn_t *c = conn_find(w->conn);          /* worker_t.conn is a connection ID, not an fd */
+  conn_send(c, MSG_ASSIGN_JOB, frame, len); /* queues; the loop flushes on POLLOUT */
+  ```
+  The `sched_assign_job(int worker_fd, ...)` signatures should take a `conn_t *` (or the worker) instead.
+- [ ] **Wire PATH detection into submit.** `on_submit()` in `src_scheduler/handlers.c` has `TODO(Sindhu, §1)`: call `sched_find_in_path()` so `submit nosuchcmd` is rejected at submit time instead of failing on the worker.
+- [ ] **Day 3 events:** use `notify_owner(job, "Job %d RUNNING on Worker %d.", ...)` from `handlers.c`. It sends `MSG_EVENT` to every session logged in under the job owner's name, so a reconnected client still gets its events.
+- [ ] **Day 3 `status`:** the scheduler already answers with Status, User, Assigned to, Binary and Request (`on_status()` in `handlers.c`). Extend that function rather than writing a second one.
+- [ ] **Username check is in two places now:** `protocol_valid_username()` in `protocol.h` and `valid_username()` in `handlers.c`. Hitesh will switch the scheduler to the shared one.
+- [ ] FYI: Hitesh restored your `progs` Makefile target (it was dropped in `73bb78f`) and silenced a warning in `tests/progs/infinite_loop.c`.
+
+## Hitesh
+
+- [ ] Switch `handlers.c` to `protocol_valid_username()` and delete the local copy.
+- [ ] Day 3: the scheduling pass in `schedule_pass()` (`src_scheduler/loop.c`): order → match → choose → no-match (§4B).
+- [ ] §4C: when a worker goes DEAD (`handle_close()` in `handlers.c`), move its RUNNING jobs RUNNING → LOST → QUEUED, up to 3 attempts.
+- [ ] §4C: heartbeat timeouts (ALIVE → SUSPECTED → DEAD) and SUSPECTED → ALIVE on a heartbeat (`on_heartbeat()`).
