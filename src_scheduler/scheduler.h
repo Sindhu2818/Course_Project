@@ -155,6 +155,46 @@ void      worker_allocate(worker_t *w, const job_t *j);
 void      worker_release(worker_t *w, const job_t *j);
 void      workers_free_all(void);
 
+/* conn.c: every open TCP connection, with a non-blocking frame reader and a
+ * buffered writer, so one slow or stalled peer never blocks the event loop (§4A). */
+typedef enum { CONN_NEW, CONN_CLIENT, CONN_WORKER } conn_kind_t;
+
+typedef struct conn {
+    int          id;                  /* unique, never reused; jobs and workers store this */
+    int          fd;
+    conn_kind_t  kind;
+    char         addr[64];            /* peer IP */
+    char         user[MAX_USERNAME_LEN + 1];  /* CONN_CLIENT: logged-in name */
+    int          worker_id;           /* CONN_WORKER: its worker table id */
+
+    /* incoming frame being assembled */
+    unsigned char hdr[6];
+    size_t       hdr_got;
+    uint16_t     rx_type;
+    uint32_t     rx_len;
+    char        *rx_body;
+    size_t       rx_got;
+
+    /* outgoing bytes not yet accepted by the kernel */
+    char        *tx;
+    size_t       tx_len, tx_off, tx_cap;
+
+    int          close_after_flush;   /* close once tx is empty (e.g. after an error reply) */
+    int          dead;                /* socket failed: destroy at the end of this loop turn */
+} conn_t;
+
+conn_t *conn_add(int fd, const char *addr);     /* takes ownership of fd; NULL on failure */
+conn_t *conn_find(int id);                      /* NULL if gone */
+int     conn_count(void);
+conn_t *conn_at(int idx);                       /* 0 <= idx < conn_count() */
+int     conn_send(conn_t *c, uint16_t type, const void *payload, uint32_t len); /* queue a frame */
+int     conn_sendf(conn_t *c, uint16_t type, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
+int     conn_flush(conn_t *c);                  /* write what the kernel takes now; -1 on error */
+/* Read what is available; calls on_msg for every complete frame. -1 = peer closed or error. */
+int     conn_read(conn_t *c, void (*on_msg)(conn_t *c, uint16_t type, char *payload, uint32_t len));
+void    conn_reap(void (*on_close)(conn_t *c)); /* destroy dead / flushed-and-closing conns */
+void    conns_free_all(void);
+
 /* loop.c */
 int  sched_run(void);                           /* returns exit status */
 
