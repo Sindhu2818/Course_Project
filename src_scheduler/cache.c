@@ -1,0 +1,151 @@
+/* Binary transfer and PATH command detection on the scheduler (§1, §13).
+ *
+ * Day 2: detects bare PATH commands vs local executable files, reads the
+ * binary from disk, and packs MSG_ASSIGN_JOB with the metadata header line
+ * followed by raw binary bytes. Day 8 extends this file with SHA-256 hashing
+ * and per-worker cache tracking (§13).
+ */
+#include "scheduler.h"
+#include "log.h"
+#include "net.h"
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#define MAX_BINARY_BYTES (MAX_FRAME_PAYLOAD - 4096u)
+
+int sched_is_bare_cmd(const char *cmd) {
+    if (!cmd || !cmd[0]) return 0;
+    return strchr(cmd, '/') == NULL;
+}
+
+int sched_find_in_path(const char *cmd, char *resolved_out, size_t cap) {
+    if (!sched_is_bare_cmd(cmd)) return -1;
+
+    const char *path_env = getenv("PATH");
+    if (!path_env || !path_env[0]) path_env = "/usr/local/bin:/usr/bin:/bin";
+
+    char *copy = strdup(path_env);
+    if (!copy) return -1;
+
+    int found = -1;
+    char *save = NULL;
+    for (char *dir = strtok_r(copy, ":", &save); dir; dir = strtok_r(NULL, ":", &save)) {
+        if (!dir[0]) dir = ".";
+        char candidate[PATH_MAX];
+        int n = snprintf(candidate, sizeof candidate, "%s/%s", dir, cmd);
+        if (n < 0 || (size_t)n >= sizeof candidate) continue;
+
+        struct stat st;
+        if (stat(candidate, &st) == 0 && S_ISREG(st.st_mode) && access(candidate, X_OK) == 0) {
+            if (resolved_out && cap > 0) {
+                snprintf(resolved_out, cap, "%s", candidate);
+            }
+            found = 0;
+            break;
+        }
+    }
+    free(copy);
+    return found;
+}
+
+int sched_load_binary(job_t *j, void **data_out, size_t *len_out) {
+    if (!j || !data_out || !len_out) return -1;
+    *data_out = NULL;
+    *len_out = 0;
+
+    /* Bare command name (e.g. `ls`): worker runs it directly via execvp() in PATH (§1). */
+    if (sched_is_bare_cmd(j->binary)) {
+        j->is_path_cmd = 1;
+        return 0;
+    }
+
+    struct stat st;
+    if (stat(j->binary, &st) != 0 || !S_ISREG(st.st_mode) || access(j->binary, R_OK) != 0) {
+        /* Spec §13: if the scheduler cannot read the program, run it by path on the worker
+         * without file transfer (worker's execvp will run it or report exit code 127). */
+        j->is_path_cmd = 1;
+        return 0;
+    }
+
+    if (st.st_size < 0 || (uint64_t)st.st_size > MAX_BINARY_BYTES) {
+        log_line("SCHEDULER", "Job %d: binary '%s' is too large (%lld bytes)",
+                 j->id, j->binary, (long long)st.st_size);
+        return -1;
+    }
+
+    size_t size = (size_t)st.st_size;
+    FILE *fp = fopen(j->binary, "rb");
+    if (!fp) {
+        j->is_path_cmd = 1;
+        return 0;
+    }
+
+    unsigned char *buf = malloc(size ? size : 1);
+    if (!buf) {
+        fclose(fp);
+        return -1;
+    }
+
+    if (size > 0 && fread(buf, 1, size, fp) != size) {
+        free(buf);
+        fclose(fp);
+        return -1;
+    }
+    fclose(fp);
+
+    j->is_path_cmd = 0;
+    *data_out = buf;
+    *len_out = size;
+    return 0;
+}
+
+int sched_send_assign_job(int worker_fd, const job_t *j, const void *bin_data, size_t bin_len) {
+    if (worker_fd < 0 || !j) return -1;
+
+    int send_bytes = (!j->is_path_cmd && bin_data != NULL && bin_len > 0);
+    const char *hash = j->bin_hash[0] ? j->bin_hash : "-";
+
+    char hdr[PATH_MAX + 256];
+    int hdr_len = snprintf(hdr, sizeof hdr,
+                           "id=%d cores=%d ram=%d gpu=%d time=%d path_cmd=%d cached=0 hash=%s cmd=%s\n",
+                           j->id, j->cores, j->ram_mb, j->gpu, j->time_limit_s,
+                           j->is_path_cmd ? 1 : 0, hash, j->binary);
+    if (hdr_len < 0 || (size_t)hdr_len >= sizeof hdr) return -1;
+
+    size_t payload_len = (size_t)hdr_len + (send_bytes ? bin_len : 0);
+    if (payload_len > MAX_FRAME_PAYLOAD) return -1;
+
+    unsigned char *frame = malloc(payload_len);
+    if (!frame) return -1;
+
+    memcpy(frame, hdr, (size_t)hdr_len);
+    if (send_bytes) {
+        memcpy(frame + hdr_len, bin_data, bin_len);
+    }
+
+    int rc = send_msg(worker_fd, MSG_ASSIGN_JOB, frame, (uint32_t)payload_len);
+    free(frame);
+    if (rc < 0) return -1;
+
+    if (send_bytes) {
+        log_line("SCHEDULER", "Job %d: sent %s (%zu bytes) -> Worker %d",
+                 j->id, j->binary, bin_len, j->worker_id);
+    } else {
+        log_line("SCHEDULER", "Job %d: assigned command %s (no file transfer) -> Worker %d",
+                 j->id, j->binary, j->worker_id);
+    }
+    return 0;
+}
+
+int sched_assign_job(int worker_fd, job_t *j) {
+    void *bin_data = NULL;
+    size_t bin_len = 0;
+    if (sched_load_binary(j, &bin_data, &bin_len) < 0) return -1;
+    int rc = sched_send_assign_job(worker_fd, j, bin_data, bin_len);
+    free(bin_data);
+    return rc;
+}

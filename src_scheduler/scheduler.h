@@ -158,4 +158,11 @@ void      workers_free_all(void);
 /* loop.c */
 int  sched_run(void);                           /* returns exit status */
 
+/* cache.c: binary reading, PATH command detection and MSG_ASSIGN_JOB transfer (§1, §13) */
+int  sched_is_bare_cmd(const char *cmd);
+int  sched_find_in_path(const char *cmd, char *resolved_out, size_t cap);
+int  sched_load_binary(job_t *j, void **data_out, size_t *len_out);
+int  sched_send_assign_job(int worker_fd, const job_t *j, const void *bin_data, size_t bin_len);
+int  sched_assign_job(int worker_fd, job_t *j);
+
 #endif
