@@ -67,10 +67,10 @@ Shared live checklist: https://claude.ai/artifact/YTUXgqjBWGgbi6ojHjM3e1 (tick b
 ## Day 2 · Sun 22 Nov · M1: Core pipeline, a job travels end to end
 
 **Hitesh**
-- [ ] `poll()` loop: accept, per-connection frame reader, dispatch by msg type (§4A)
-- [ ] Handlers: HELLO_CLIENT, NODES, STATUS, SUBMIT parsing and validation
-- [ ] Bounded queue of 1024 that returns QUEUE_FULL without blocking (§4A)
-- [ ] Worker registration with IDs from 1001, plus the connect log line
+- [x] `poll()` loop: accept, per-connection frame reader, dispatch by msg type (§4A)
+- [x] Handlers: HELLO_CLIENT, NODES, STATUS, SUBMIT parsing and validation
+- [x] Bounded queue of 1024 that returns QUEUE_FULL without blocking (§4A)
+- [x] Worker registration with IDs from 1001, plus the connect log line
 
 **Pavan**
 - [ ] Job runner: `fork` + `execvp`, never `system()` (§5)
