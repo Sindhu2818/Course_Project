@@ -195,7 +195,13 @@ int     conn_read(conn_t *c, void (*on_msg)(conn_t *c, uint16_t type, char *payl
 void    conn_reap(void (*on_close)(conn_t *c)); /* destroy dead / flushed-and-closing conns */
 void    conns_free_all(void);
 
+/* handlers.c: message dispatch (§3, §4A, §2B) */
+void handle_msg(conn_t *c, uint16_t type, char *payload, uint32_t len);
+void handle_close(conn_t *c);                   /* called just before a connection is destroyed */
+void notify_owner(const job_t *j, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+
 /* loop.c */
+extern int g_pass_wanted;                       /* set when something happened that may start jobs */
 int  sched_run(void);                           /* returns exit status */
 
 /* cache.c: binary reading, PATH command detection and MSG_ASSIGN_JOB transfer (§1, §13) */

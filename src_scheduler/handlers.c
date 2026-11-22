@@ -1,0 +1,353 @@
+/* Message dispatch and handlers (§2B, §3, §4A).
+ *
+ * A new connection says who it is with its first message: HELLO_CLIENT makes it
+ * a client, REGISTER_WORKER makes it a worker. Every client request gets exactly
+ * one reply, so the client never waits forever; commands from later sections
+ * answer with MSG_ERROR until they are built.
+ *
+ * Handlers only touch in-memory tables and queue replies; nothing here blocks,
+ * so `status` and `nodes` are never stuck behind a scheduling pass (§4A).
+ */
+#include "scheduler.h"
+#include "log.h"
+#include <ctype.h>
+#include <errno.h>
+#include <limits.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#define TAG "SCHEDULER"
+
+/* ------------------------------------------------------------------ helpers */
+
+/* §3: 1 to 31 characters from letters, digits, '_', '-' and '.'. */
+static int valid_username(const char *s, uint32_t len) {
+    if (len < 1 || len > MAX_USERNAME_LEN || strlen(s) != len) return 0;
+    for (uint32_t i = 0; i < len; i++) {
+        unsigned char ch = (unsigned char)s[i];
+        if (!isalnum(ch) && ch != '_' && ch != '-' && ch != '.') return 0;
+    }
+    return 1;
+}
+
+/* Whole string must be a base-10 integer in [lo, hi]. */
+static int parse_int(const char *s, long lo, long hi, int *out) {
+    if (!s || !*s) return -1;
+    char *end;
+    errno = 0;
+    long v = strtol(s, &end, 10);
+    if (errno || end == s || *end || v < lo || v > hi) return -1;
+    *out = (int)v;
+    return 0;
+}
+
+static const char *conn_name(const conn_t *c) {
+    static char buf[96];
+    if (c->kind == CONN_CLIENT)      snprintf(buf, sizeof buf, "client '%s'", c->user);
+    else if (c->kind == CONN_WORKER) snprintf(buf, sizeof buf, "Worker %d", c->worker_id);
+    else                             snprintf(buf, sizeof buf, "connection from %s", c->addr);
+    return buf;
+}
+
+/* Error reply that also closes the connection once it has been sent. */
+static void reject_and_close(conn_t *c, const char *why) {
+    log_line(TAG, "Rejected %s: %s", conn_name(c), why);
+    conn_sendf(c, MSG_ERROR, "%s", why);
+    c->close_after_flush = 1;
+}
+
+/* Growable text buffer for multi-line replies such as the nodes table. */
+typedef struct { char *s; size_t len, cap; } sbuf_t;
+
+static void sb_printf(sbuf_t *b, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+static void sb_printf(sbuf_t *b, const char *fmt, ...) {
+    for (;;) {
+        size_t room = b->cap - b->len;
+        va_list ap;
+        va_start(ap, fmt);
+        int n = room ? vsnprintf(b->s + b->len, room, fmt, ap) : -1;
+        va_end(ap);
+        if (n >= 0 && (size_t)n < room) { b->len += (size_t)n; return; }
+        size_t ncap = b->cap ? b->cap * 2 : 1024;
+        if (n >= 0) while (ncap - b->len <= (size_t)n) ncap *= 2;
+        char *p = realloc(b->s, ncap);
+        if (!p) return;                     /* out of memory: reply is truncated */
+        b->s = p;
+        b->cap = ncap;
+    }
+}
+
+void notify_owner(const job_t *j, const char *fmt, ...) {
+    char text[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(text, sizeof text, fmt, ap);
+    va_end(ap);
+    /* §3: only the owner gets events. Every session logged in under that name
+     * counts, so a reconnected client (new connection) still hears about its jobs. */
+    for (int i = 0; i < conn_count(); i++) {
+        conn_t *c = conn_at(i);
+        if (c->kind == CONN_CLIENT && !strcmp(c->user, j->owner))
+            conn_sendf(c, MSG_EVENT, "%s", text);
+    }
+}
+
+/* ------------------------------------------------------------ login / register */
+
+static void on_hello(conn_t *c, char *payload, uint32_t len) {
+    if (c->kind == CONN_WORKER) { conn_sendf(c, MSG_ERROR, "Already registered as a worker"); return; }
+    if (!valid_username(payload, len)) {
+        /* The client keeps the connection and may log in again. */
+        conn_sendf(c, MSG_ERROR, "Invalid username (1-31 characters: letters, digits, _ - .)");
+        return;
+    }
+    int relogin = (c->kind == CONN_CLIENT);
+    c->kind = CONN_CLIENT;
+    snprintf(c->user, sizeof c->user, "%s", payload);
+    conn_send(c, MSG_HELLO_OK, "", 0);
+    /* Same-name logins are allowed and both kept (§3). */
+    log_line(TAG, "Client '%s' %s from %s", c->user, relogin ? "logged in again" : "connected", c->addr);
+}
+
+/* "cores=4 ram=2048 gpu=1" */
+static void on_register(conn_t *c, char *payload) {
+    if (c->kind != CONN_NEW) { conn_sendf(c, MSG_ERROR, "Already identified on this connection"); return; }
+
+    int cores = -1, ram = -1, gpu = 0, have_c = 0, have_r = 0;
+    char *save = NULL;
+    for (char *tok = strtok_r(payload, " \t\r\n", &save); tok; tok = strtok_r(NULL, " \t\r\n", &save)) {
+        char *eq = strchr(tok, '=');
+        if (!eq) { reject_and_close(c, "Malformed registration"); return; }
+        *eq = '\0';
+        const char *k = tok, *v = eq + 1;
+        int ok;
+        if (!strcmp(k, "cores"))     { ok = parse_int(v, 1, INT_MAX, &cores) == 0; have_c = 1; }
+        else if (!strcmp(k, "ram"))  { ok = parse_int(v, 1, INT_MAX, &ram) == 0;   have_r = 1; }
+        else if (!strcmp(k, "gpu"))  { ok = parse_int(v, 0, INT_MAX, &gpu) == 0; }
+        else continue;                      /* unknown keys are ignored for forward compatibility */
+        if (!ok) { reject_and_close(c, "Bad value in registration"); return; }
+    }
+    if (!have_c || !have_r) { reject_and_close(c, "Registration needs cores= and ram="); return; }
+
+    worker_t *w = worker_add(c->id, c->addr, cores, ram, gpu);
+    if (!w) { reject_and_close(c, "Scheduler out of memory"); return; }
+    c->kind = CONN_WORKER;
+    c->worker_id = w->id;
+    conn_sendf(c, MSG_REGISTER_OK, "%d", w->id);
+    log_line(TAG, "Worker %d connected. Cores: %d, RAM: %dMB, GPU: %d", w->id, cores, ram, gpu);
+    g_pass_wanted = 1;                      /* §4A: a worker became available */
+}
+
+/* -------------------------------------------------------------- client commands */
+
+static void on_nodes(conn_t *c) {
+    sbuf_t b = {0};
+    sb_printf(&b, "--- Cluster Status ---\n");
+    sb_printf(&b, "%-6s %-10s %-19s %-19s %-17s %s\n",
+              "ID", "Status", "Cores (Free/Total)", "RAM (Free/Total)", "GPU (Free/Total)", "Jobs");
+    if (workers_count() == 0) sb_printf(&b, "(no workers registered)\n");
+    for (int i = 0; i < workers_count(); i++) {
+        const worker_t *w = worker_find(FIRST_WORKER_ID + i);
+        char cores[32], ram[32], gpu[32];
+        snprintf(cores, sizeof cores, "%d / %d", w->free_cores, w->cores);
+        snprintf(ram, sizeof ram, "%d / %d", w->free_ram_mb, w->ram_mb);
+        snprintf(gpu, sizeof gpu, "%d / %d", w->free_gpu, w->gpu);
+        sb_printf(&b, "%-6d %-10s %-19s %-19s %-17s %d\n",
+                  w->id, worker_state_name(w->state), cores, ram, gpu, w->njobs);
+    }
+    sb_printf(&b, "----------------------");
+    if (b.s) conn_send(c, MSG_NODES_RESP, b.s, (uint32_t)b.len);
+    else     conn_sendf(c, MSG_ERROR, "Scheduler out of memory");
+    free(b.s);
+}
+
+static void on_status(conn_t *c, char *payload) {
+    int id;
+    if (parse_int(payload, 1, INT_MAX, &id) < 0) { conn_sendf(c, MSG_ERROR, "Usage: status <job_id>"); return; }
+    const job_t *j = job_find(id);
+    if (!j) { conn_sendf(c, MSG_ERROR, "Job %d does not exist", id); return; }
+
+    sbuf_t b = {0};
+    sb_printf(&b, "[Job %d] Status: %s\n", j->id, job_state_name(j->state));
+    sb_printf(&b, "[Job %d] User: %s\n", j->id, j->owner);
+    if (j->worker_id) sb_printf(&b, "[Job %d] Assigned to: Worker %d\n", j->id, j->worker_id);
+    else              sb_printf(&b, "[Job %d] Assigned to: None\n", j->id);
+    sb_printf(&b, "[Job %d] Binary: %s\n", j->id, j->binary);
+    sb_printf(&b, "[Job %d] Request: %d cores, %d MB RAM, %d GPU, %d s, priority %d",
+              j->id, j->cores, j->ram_mb, j->gpu, j->time_limit_s, j->prio);
+    if (j->reason[0]) sb_printf(&b, "\n[Job %d] Reason: %s", j->id, j->reason);
+    if (b.s) conn_send(c, MSG_STATUS_RESP, b.s, (uint32_t)b.len);
+    else     conn_sendf(c, MSG_ERROR, "Scheduler out of memory");
+    free(b.s);
+}
+
+/* "cores=2 ram=1024 time=10 prio=1 gpu=0\n<binary path or command>" */
+static void on_submit(conn_t *c, char *payload) {
+    char *nl = strchr(payload, '\n');
+    if (!nl) { conn_sendf(c, MSG_SUBMIT_REJECT, "Malformed submit request"); return; }
+    *nl = '\0';
+    const char *bin = nl + 1;
+
+    int cores = 0, ram = 0, time_s = 0, prio = 0, gpu = 0;
+    int seen_c = 0, seen_r = 0, seen_t = 0, seen_p = 0, seen_g = 0;
+    char *save = NULL;
+    for (char *tok = strtok_r(payload, " \t\r", &save); tok; tok = strtok_r(NULL, " \t\r", &save)) {
+        char *eq = strchr(tok, '=');
+        if (!eq) { conn_sendf(c, MSG_SUBMIT_REJECT, "Malformed option '%s'", tok); return; }
+        *eq = '\0';
+        const char *k = tok, *v = eq + 1;
+        int *dst, *seen;
+        long lo = 1, hi = INT_MAX;
+        if (!strcmp(k, "cores"))      { dst = &cores;  seen = &seen_c; }
+        else if (!strcmp(k, "ram"))   { dst = &ram;    seen = &seen_r; }
+        else if (!strcmp(k, "time"))  { dst = &time_s; seen = &seen_t; }
+        else if (!strcmp(k, "prio"))  { dst = &prio;   seen = &seen_p; hi = 3; }
+        else if (!strcmp(k, "gpu"))   { dst = &gpu;    seen = &seen_g; lo = 0; }
+        else {
+            /* -depends-on, -group, -preemptible, -every arrive with §8, §10, §12 */
+            conn_sendf(c, MSG_SUBMIT_REJECT, "Option '%s' is not supported yet", k);
+            return;
+        }
+        if (*seen) { conn_sendf(c, MSG_SUBMIT_REJECT, "Option '%s' given twice", k); return; }
+        if (parse_int(v, lo, hi, dst) < 0) {
+            if (hi == 3) conn_sendf(c, MSG_SUBMIT_REJECT, "prio must be 1, 2 or 3");
+            else         conn_sendf(c, MSG_SUBMIT_REJECT, "%s must be a whole number >= %ld", k, lo);
+            return;
+        }
+        *seen = 1;
+    }
+    if (!seen_c || !seen_r || !seen_t || !seen_p) {
+        conn_sendf(c, MSG_SUBMIT_REJECT, "cores, ram, time and prio are required");
+        return;
+    }
+
+    size_t blen = strlen(bin);
+    if (blen == 0) { conn_sendf(c, MSG_SUBMIT_REJECT, "No binary given"); return; }
+    if (blen >= PATH_MAX || strchr(bin, '\n')) { conn_sendf(c, MSG_SUBMIT_REJECT, "Invalid binary name"); return; }
+
+    /* A path must be readable here, because the scheduler sends the file to the
+     * worker (§1). A bare name is run from PATH on the worker. */
+    int is_path_cmd = (strchr(bin, '/') == NULL);
+    if (!is_path_cmd) {
+        struct stat st;
+        if (stat(bin, &st) != 0) {
+            conn_sendf(c, MSG_SUBMIT_REJECT, "Scheduler cannot find '%s': %s", bin, strerror(errno));
+            return;
+        }
+        if (!S_ISREG(st.st_mode)) {
+            conn_sendf(c, MSG_SUBMIT_REJECT, "'%s' is not a regular file", bin);
+            return;
+        }
+        if (access(bin, R_OK) != 0) {
+            conn_sendf(c, MSG_SUBMIT_REJECT, "Scheduler cannot read '%s': %s", bin, strerror(errno));
+            return;
+        }
+    }
+    /* TODO(Sindhu, §1): check that a bare name really exists in PATH. */
+
+    /* §4A: bounded queue. Reject right away; never block, never drop silently. */
+    if (jobs_queued_count() >= MAX_QUEUED_JOBS) {
+        log_line(TAG, "Submit by %s rejected: QUEUE_FULL (%d jobs queued)", c->user, jobs_queued_count());
+        conn_send(c, MSG_SUBMIT_REJECT, "QUEUE_FULL", 10);
+        return;
+    }
+
+    job_t *j = job_create(c->user, c->id);
+    if (!j) { conn_sendf(c, MSG_SUBMIT_REJECT, "Scheduler out of memory"); return; }
+    j->cores = cores;
+    j->ram_mb = ram;
+    j->gpu = gpu;
+    j->time_limit_s = time_s;
+    j->prio = prio;
+    j->is_path_cmd = is_path_cmd;
+    snprintf(j->binary, sizeof j->binary, "%s", bin);
+
+    conn_sendf(c, MSG_SUBMIT_OK, "%d", j->id);
+    log_line(TAG, "Job %d SUBMITTED by %s (%s, %d cores, %dMB RAM, %d GPU, %ds, prio %d) -> QUEUED",
+             j->id, j->owner, j->binary, cores, ram, gpu, time_s, prio);
+    g_pass_wanted = 1;                      /* §4A: a job was submitted */
+}
+
+/* ------------------------------------------------------------- worker messages */
+
+/* "cpu=12 jobs=1\njob=<id> rss_kb=..." : only the load line is used so far. */
+static void on_heartbeat(conn_t *c, char *payload) {
+    worker_t *w = worker_find(c->worker_id);
+    if (!w) return;
+    w->last_hb_ms = now_ms();
+    w->missed_hb = 0;
+    int cpu, njobs;
+    if (sscanf(payload, "cpu=%d jobs=%d", &cpu, &njobs) == 2) {
+        w->cpu_pct = cpu < 0 ? 0 : cpu > 100 ? 100 : cpu;
+    }
+    /* TODO(Hitesh, §4C): SUSPECTED -> ALIVE on a heartbeat; per-job telemetry (§5D). */
+    g_pass_wanted = 1;                      /* §4A: a heartbeat arrived */
+}
+
+/* ------------------------------------------------------------------ dispatch */
+
+static int is_client_request(uint16_t t) {
+    return t >= MSG_NODES_REQ && t <= MSG_MIGRATE_REQ;
+}
+
+void handle_msg(conn_t *c, uint16_t type, char *payload, uint32_t len) {
+    if (type == MSG_HELLO_CLIENT)    { on_hello(c, payload, len); return; }
+    if (type == MSG_REGISTER_WORKER) { on_register(c, payload); return; }
+
+    if (c->kind == CONN_NEW) {
+        reject_and_close(c, "First message must be HELLO_CLIENT or REGISTER_WORKER");
+        return;
+    }
+
+    if (c->kind == CONN_CLIENT) {
+        switch (type) {
+        case MSG_NODES_REQ:  on_nodes(c); return;
+        case MSG_STATUS_REQ: on_status(c, payload); return;
+        case MSG_SUBMIT:     on_submit(c, payload); return;
+        case MSG_LOGS_STOP:  return;        /* no reply expected; logs arrive with §6 */
+        case MSG_LOGS_REQ:   conn_sendf(c, MSG_ERROR, "logs is not available yet"); return;
+        case MSG_CANCEL_REQ: conn_sendf(c, MSG_ERROR, "cancel is not available yet"); return;
+        default:
+            if (is_client_request(type)) conn_sendf(c, MSG_ERROR, "Command not available yet");
+            else conn_sendf(c, MSG_ERROR, "Unexpected message type %u from a client", type);
+            return;
+        }
+    }
+
+    /* CONN_WORKER */
+    switch (type) {
+    case MSG_HEARTBEAT: on_heartbeat(c, payload); return;
+    case MSG_JOB_OUTPUT:                    /* §5B / §6 */
+    case MSG_JOB_DONE:                      /* Day 3 */
+    case MSG_DRAIN:                         /* §9 */
+    case MSG_CACHE_HAVE:                    /* §13 */
+    case MSG_CACHE_MISS:
+    case MSG_CHECKPOINT:                    /* §14 */
+        return;
+    default:
+        log_line(TAG, "Ignoring unexpected message type %u from Worker %d", type, c->worker_id);
+        return;
+    }
+}
+
+void handle_close(conn_t *c) {
+    if (c->kind == CONN_CLIENT) {
+        log_line(TAG, "Client '%s' disconnected", c->user);
+        for (int id = FIRST_JOB_ID; id < FIRST_JOB_ID + jobs_count(); id++) {
+            job_t *j = job_find(id);
+            if (j->owner_conn == c->id) j->owner_conn = -1;
+        }
+    } else if (c->kind == CONN_WORKER) {
+        worker_t *w = worker_find(c->worker_id);
+        if (w && w->state != WORKER_DEAD) {
+            log_line(TAG, "Worker %d -> DEAD (connection lost)", w->id);
+            w->state = WORKER_DEAD;
+            /* TODO(Hitesh, §4C): move its RUNNING jobs RUNNING -> LOST -> QUEUED. */
+        }
+        if (w) w->conn = -1;
+    }
+}
