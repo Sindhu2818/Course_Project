@@ -5,9 +5,15 @@
  * clamping, scheduler discovery and the stdin admin-command reader.
  * Later days add conn.c, exec.c, monitor.c, cache.c and ckpt.c.
  */
+#include <limits.h>
 #include <signal.h>
 #include <stddef.h>
+#include "net.h"
 #include "protocol.h"
+
+#ifndef PATH_MAX
+#define PATH_MAX 4096
+#endif
 
 #define WORKER_TAG "WORKER"      /* log tag before registration; "WORKER <id>" after */
 
@@ -44,5 +50,26 @@ void admin_close(admin_reader_t *r);
 /* Call when poll() reports the fd readable. Reads once, then calls the handler
  * for every complete, non-empty line (trimmed). Never blocks. */
 void admin_on_readable(admin_reader_t *r, admin_handler_fn h, void *ctx);
+
+/* cache.c: MSG_ASSIGN_JOB unpacking and writing transferred binary into /tmp/osn_job_<id> (§1, §5A) */
+typedef struct {
+    int         id;
+    int         cores;
+    int         ram_mb;
+    int         gpu;
+    int         time_limit_s;
+    int         is_path_cmd;          /* 1 = run cmd directly via execvp; 0 = binary file transferred */
+    int         is_cached;            /* 1 = binary already cached on worker (§13) */
+    char        hash[65];             /* content hash or "-" */
+    char        cmd[PATH_MAX];        /* command or path as submitted */
+    char        job_dir[PATH_MAX];    /* "/tmp/osn_job_<id>" */
+    char        bin_path[PATH_MAX];   /* "/tmp/osn_job_<id>/<name>" if file written, else "" */
+    char        exec_arg[PATH_MAX];   /* "./<name>" or cmd to pass to execvp() after chdir(job_dir) */
+    const void *bin_data;             /* raw binary bytes inside msg_t payload */
+    size_t      bin_len;              /* byte count of bin_data */
+} worker_job_spec_t;
+
+int  worker_parse_assign_job(const msg_t *m, worker_job_spec_t *out);
+int  worker_stage_job_binary(worker_job_spec_t *spec);
 
 #endif
