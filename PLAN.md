@@ -57,9 +57,9 @@ Shared live checklist: https://claude.ai/artifact/YTUXgqjBWGgbi6ojHjM3e1 (tick b
 - [ ] Non-blocking stdin reader stub for the `drain` command
 
 **Sindhu**
-- [ ] `log_line()`: `[HH:MM:SS]` timestamps, `[SCHEDULER]` / `[WORKER id]` tags (§7)
-- [ ] Scheduler-side UDP discovery responder with SO_REUSEADDR/SO_REUSEPORT (§2C)
-- [ ] `tests/progs/`: hello, infinite_loop, sleeper, mem_leak, segfault, fpe, writes_home, checkpoint_counter
+- [x] `log_line()`: `[HH:MM:SS]` timestamps, `[SCHEDULER]` / `[WORKER id]` tags (§7)
+- [x] Scheduler-side UDP discovery responder with SO_REUSEADDR/SO_REUSEPORT (§2C)
+- [x] `tests/progs/`: hello, infinite_loop, sleeper, mem_leak, segfault, fpe, writes_home, checkpoint_counter
 
 **Done when:** `make` builds scheduler, worker and client. A worker finds the scheduler over UDP on one machine.
 
