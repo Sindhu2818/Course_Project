@@ -32,6 +32,20 @@ static inline const char *worker_state_name(worker_state_t s) {
     return (s >= 0 && s <= WORKER_DRAINING) ? n[s] : "UNKNOWN";
 }
 
+/* §3 Login: valid username is 1..31 chars from letters, digits, '_', '-' and '.' */
+static inline int protocol_valid_username(const char *s) {
+    if (!s || !s[0]) return 0;
+    unsigned int n = 0;
+    for (; s[n]; n++) {
+        if (n >= MAX_USERNAME_LEN) return 0;
+        char ch = s[n];
+        int ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                 (ch >= '0' && ch <= '9') || ch == '_' || ch == '-' || ch == '.';
+        if (!ok) return 0;
+    }
+    return n >= 1 && n <= MAX_USERNAME_LEN;
+}
+
 typedef enum {
     /* ---------------- client -> scheduler ---------------- */
     MSG_HELLO_CLIENT = 1,  /* "<username>". Always the first message, also after reconnect */

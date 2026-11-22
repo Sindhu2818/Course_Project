@@ -5,6 +5,7 @@
 #include "net.h"
 #include "protocol.h"
 #include <poll.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,6 +15,7 @@
 static int next_id = 1;
 
 static void serve(int fd) {
+    char user[MAX_USERNAME_LEN + 1] = "?";
     int sent_idle_event = 0;
     for (;;) {
         struct pollfd p = {fd, POLLIN, 0};
@@ -26,11 +28,16 @@ static void serve(int fd) {
         }
         msg_t m;
         if (recv_msg(fd, &m) < 0) return;
-        log_line("SCHEDULER", "got message type %d: %.60s", m.type, m.payload);
+        log_line("SCHEDULER", "got message type %d from %s: %.60s", m.type, user, m.payload);
         int id;
         switch (m.type) {
         case MSG_HELLO_CLIENT:
-            send_msg(fd, MSG_HELLO_OK, "", 0);
+            if (!protocol_valid_username(m.payload)) {
+                send_msg(fd, MSG_ERROR, "Invalid username", 16);
+            } else {
+                snprintf(user, sizeof user, "%s", m.payload);
+                send_msg(fd, MSG_HELLO_OK, "", 0);
+            }
             break;
         case MSG_NODES_REQ:
             send_msgf(fd, MSG_NODES_RESP,
@@ -81,6 +88,16 @@ static void serve(int fd) {
     }
 }
 
+static void *client_thread(void *arg) {
+    int fd = *(int *)arg;
+    free(arg);
+    log_line("SCHEDULER", "Client connected.");
+    serve(fd);
+    close(fd);
+    log_line("SCHEDULER", "Client disconnected.");
+    return NULL;
+}
+
 int main(int argc, char **argv) {
     int port = argc > 1 ? atoi(argv[1]) : 8080;
     int dport = argc > 2 ? atoi(argv[2]) : DEFAULT_DISCOVERY_PORT;
@@ -92,9 +109,15 @@ int main(int argc, char **argv) {
     for (;;) {
         int fd = accept(ls, NULL, NULL);
         if (fd < 0) continue;
-        log_line("SCHEDULER", "Client connected.");
-        serve(fd);
-        close(fd);
-        log_line("SCHEDULER", "Client disconnected.");
+        int *arg = malloc(sizeof *arg);
+        if (!arg) { close(fd); continue; }
+        *arg = fd;
+        pthread_t th;
+        if (pthread_create(&th, NULL, client_thread, arg) != 0) {
+            free(arg);
+            close(fd);
+            continue;
+        }
+        pthread_detach(th);
     }
 }

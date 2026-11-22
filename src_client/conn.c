@@ -17,16 +17,7 @@ static long monotonic_ms(void) {
 }
 
 int valid_username(const char *s) {
-    if (!s) return 0;
-    size_t n = strlen(s);
-    if (n < 1 || n > MAX_USERNAME_LEN) return 0;
-    for (; *s; s++) {
-        char ch = *s;
-        int ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') ||
-                 ch == '_' || ch == '-' || ch == '.';
-        if (!ok) return 0;
-    }
-    return 1;
+    return protocol_valid_username(s);
 }
 
 void frame_reader_reset(frame_reader_t *rx) {

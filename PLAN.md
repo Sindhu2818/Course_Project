@@ -80,10 +80,10 @@ Shared live checklist: https://claude.ai/artifact/YTUXgqjBWGgbi6ojHjM3e1 (tick b
 - [ ] stdout/stderr → `output.log` before exec (§5B)
 
 **Sindhu**
-- [ ] Binary transfer: scheduler reads the file, detects bare PATH commands (§1)
-- [ ] ASSIGN_JOB carries the binary; worker writes it into the job dir
-- [ ] Point the client at the real scheduler; keep `fake_scheduler` for unit tests only
-- [ ] Validate the username flow and same-name logins (both kept) (§3)
+- [x] Binary transfer: scheduler reads the file, detects bare PATH commands (§1)
+- [x] ASSIGN_JOB carries the binary; worker writes it into the job dir
+- [x] Point the client at the real scheduler; keep `fake_scheduler` for unit tests only
+- [x] Validate the username flow and same-name logins (both kept) (§3)
 
 **Done when:** client → `submit /bin/ls` → runs on a worker on the same machine, and the scheduler logs it.
 

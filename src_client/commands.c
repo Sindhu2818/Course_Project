@@ -74,28 +74,27 @@ static cmd_result_t do_submit(client_t *c, char *rest) {
         return CMD_LOCAL;
     }
 
-    /* A path (contains '/') is resolved to an absolute path, because the scheduler
-     * may run in a different directory. A bare name (like `ls`) is sent as-is and
-     * the worker finds it in PATH. */
+    /* A file path (contains '/') is checked for readability and sent as submitted
+     * (e.g. `/bin/ls` or `./tests/progs/hello`) so scheduler logs match the user's
+     * command. A bare command name (like `ls`) is sent as-is and resolved in PATH. */
     char path[PATH_MAX];
+    int pn = snprintf(path, sizeof path, "%s", bin);
+    if (pn < 0 || (size_t)pn >= sizeof path) {
+        printf("[Client] Binary path too long.\n");
+        return CMD_LOCAL;
+    }
     if (strchr(bin, '/')) {
-        if (!realpath(bin, path)) {
+        struct stat st;
+        if (stat(path, &st) != 0) {
             printf("[Client] Cannot find '%s': %s\n", bin, strerror(errno));
             return CMD_LOCAL;
         }
-        struct stat st;
-        if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) {
-            printf("[Client] '%s' is not a regular file.\n", path);
+        if (!S_ISREG(st.st_mode)) {
+            printf("[Client] '%s' is not a regular file.\n", bin);
             return CMD_LOCAL;
         }
         if (access(path, R_OK) != 0) {
-            printf("[Client] '%s' is not readable.\n", path);
-            return CMD_LOCAL;
-        }
-    } else {
-        int pn = snprintf(path, sizeof path, "%s", bin);
-        if (pn < 0 || (size_t)pn >= sizeof path) {
-            printf("[Client] Binary name too long.\n");
+            printf("[Client] '%s' is not readable.\n", bin);
             return CMD_LOCAL;
         }
     }
