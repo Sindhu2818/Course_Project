@@ -115,6 +115,7 @@ def run():
                           ("cores=1 ram=1 time=1 prio=1 prio=2\nls", "duplicate option"),
                           ("cores=1 ram=1 time=1 prio=1 group=3\nls", "option from a later section"),
                           ("cores=1 ram=1 time=1 prio=1\n/no/such/file", "unreadable path"),
+                          ("cores=1 ram=1 time=1 prio=1\nnosuchcmd_in_path_xyz", "unknown PATH command"),
                           ("cores=1 ram=1 time=1 prio=1\n", "empty binary"),
                           ("cores=1 ram=1 time=1 prio=1", "no newline")]:
         r = c.ask("SUBMIT", payload)
@@ -143,6 +144,36 @@ def run():
     t0 = time.time(); r = c.ask("STATUS_REQ", "1024"); dt = time.time() - t0
     check(r[0] == "STATUS_RESP" and dt < 0.5, "status still instant with a full queue")
     check(c.ask("STATUS_REQ", "1025")[0] == "ERROR", "rejected job was not created")
+
+    print("events / job done / status")
+    w.send("JOB_DONE", "id=1 state=COMPLETED exit=0 sig=0 peak_rss_kb=400 cpu_ms=10 faults=3\n")
+    ev = c.recv()
+    check(ev == ("EVENT", "Job 1 COMPLETED successfully."), "owner receives COMPLETED event")
+    r = c.ask("STATUS_REQ", "1")
+    check(r[0] == "STATUS_RESP" and "Status: COMPLETED" in r[1]
+          and "Assigned to: Worker 1001" in r[1] and "Exit Code: 0" in r[1],
+          "status shows COMPLETED, assigned worker 1001, exit code 0")
+
+    w.send("JOB_DONE", "id=2 state=FAILED exit=-1 sig=9 peak_rss_kb=512 cpu_ms=3000 faults=12\nWall-clock timeout exceeded (3s limit)")
+    ev = c.recv()
+    check(ev == ("EVENT", "Job 2 FAILED. Reason: Wall-clock timeout exceeded (3s limit)."),
+          "owner receives FAILED + reason event")
+    r = c.ask("STATUS_REQ", "2")
+    check(r[0] == "STATUS_RESP" and "Status: FAILED" in r[1]
+          and "Assigned to: Worker 1001" in r[1] and "Signal: 9" in r[1]
+          and "Reason: Wall-clock timeout exceeded (3s limit)" in r[1],
+          "status shows FAILED, worker 1001, signal and reason")
+
+    # Non-owner (kg1) must not have received lordz's events; a NODES_REQ gets NODES_RESP right back
+    check(kg1.ask("NODES_REQ")[0] == "NODES_RESP", "non-owner did not receive another user's events")
+    # Submit a job as kg and verify both kg sessions get the event while lordz does not
+    check(kg1.ask("SUBMIT", "cores=1 ram=100 time=5 prio=1\nls") == ("SUBMIT_OK", "1025"),
+          "queue has room again after jobs finish")
+    w.send("JOB_DONE", "id=1025 state=COMPLETED exit=0 sig=0\n")
+    check(kg1.recv() == ("EVENT", "Job 1025 COMPLETED successfully.")
+          and kg2.recv() == ("EVENT", "Job 1025 COMPLETED successfully."),
+          "every session logged in as owner receives the event")
+    check(c.ask("NODES_REQ")[0] == "NODES_RESP", "other user (lordz) did not receive kg's event")
 
 if __name__ == "__main__":
     main()

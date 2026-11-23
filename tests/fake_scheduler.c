@@ -41,8 +41,10 @@ static void serve(int fd) {
             break;
         case MSG_NODES_REQ:
             send_msgf(fd, MSG_NODES_RESP,
-                      "--- Cluster Status ---\nID    Status  Cores  RAM\n1001  ALIVE   4 / 4  2048 / 2048\n"
-                      "-----------------------");
+                      "--- Cluster Status ---\n"
+                      "ID     Status     Cores (Free/Total)  RAM (Free/Total)    GPU (Free/Total)  Jobs\n"
+                      "1001   ALIVE      4 / 4               2048 / 2048         1 / 1             0\n"
+                      "----------------------");
             break;
         case MSG_SUBMIT:
             id = next_id++;
@@ -51,8 +53,9 @@ static void serve(int fd) {
             send_msgf(fd, MSG_EVENT, "Job %d RUNNING on Worker 1001.", id);
             break;
         case MSG_STATUS_REQ:
-            send_msgf(fd, MSG_STATUS_RESP, "[Job %s] Status: RUNNING\n[Job %s] Assigned to: Worker 1001",
-                      m.payload, m.payload);
+            send_msgf(fd, MSG_STATUS_RESP,
+                      "[Job %s] Status: RUNNING\n[Job %s] User: %s\n[Job %s] Assigned to: Worker 1001",
+                      m.payload, m.payload, user, m.payload);
             break;
         case MSG_CANCEL_REQ:
             send_msgf(fd, MSG_CANCEL_RESP, "Cancel request sent for Job %s.", m.payload);

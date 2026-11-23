@@ -96,6 +96,31 @@ void notify_owner(const job_t *j, const char *fmt, ...) {
     }
 }
 
+void notify_job_running(const job_t *j, int worker_id) {
+    if (!j) return;
+    int wid = worker_id > 0 ? worker_id : j->worker_id;
+    if (j->attempts > 0)
+        notify_owner(j, "Job %d (attempt %d) RUNNING on Worker %d.", j->id, j->attempts + 1, wid);
+    else
+        notify_owner(j, "Job %d RUNNING on Worker %d.", j->id, wid);
+}
+
+void notify_job_completed(const job_t *j) {
+    if (!j) return;
+    notify_owner(j, "Job %d COMPLETED successfully.", j->id);
+}
+
+void notify_job_failed(const job_t *j) {
+    if (!j) return;
+    if (j->reason[0]) {
+        size_t rlen = strlen(j->reason);
+        const char *dot = (rlen > 0 && j->reason[rlen - 1] == '.') ? "" : ".";
+        notify_owner(j, "Job %d FAILED. Reason: %s%s", j->id, j->reason, dot);
+    } else {
+        notify_owner(j, "Job %d FAILED.", j->id);
+    }
+}
+
 /* ------------------------------------------------------------ login / register */
 
 static void on_hello(conn_t *c, char *payload, uint32_t len) {
@@ -179,6 +204,20 @@ static void on_status(conn_t *c, char *payload) {
     sb_printf(&b, "[Job %d] Binary: %s\n", j->id, j->binary);
     sb_printf(&b, "[Job %d] Request: %d cores, %d MB RAM, %d GPU, %d s, priority %d",
               j->id, j->cores, j->ram_mb, j->gpu, j->time_limit_s, j->prio);
+    if (j->state == JOB_QUEUED && g_cfg.algo == ALGO_PRIORITY) {
+        int eff = job_effective_prio(j, now_ms());
+        if (eff != j->prio) sb_printf(&b, " (effective %d)", eff);
+    }
+    if (j->attempts > 0)
+        sb_printf(&b, "\n[Job %d] Attempts: %d / %d", j->id, j->attempts + 1, MAX_ATTEMPTS);
+    if (j->state == JOB_COMPLETED) {
+        sb_printf(&b, "\n[Job %d] Exit Code: %d", j->id, j->exit_code);
+    } else if (j->state == JOB_FAILED || j->state == JOB_FAILED_PERMANENT) {
+        if (j->term_signal > 0)
+            sb_printf(&b, "\n[Job %d] Signal: %d", j->id, j->term_signal);
+        else if (j->exit_code != 0)
+            sb_printf(&b, "\n[Job %d] Exit Code: %d", j->id, j->exit_code);
+    }
     if (j->reason[0]) sb_printf(&b, "\n[Job %d] Reason: %s", j->id, j->reason);
     if (b.s) conn_send(c, MSG_STATUS_RESP, b.s, (uint32_t)b.len);
     else     conn_sendf(c, MSG_ERROR, "Scheduler out of memory");
@@ -231,7 +270,7 @@ static void on_submit(conn_t *c, char *payload) {
 
     /* A path must be readable here, because the scheduler sends the file to the
      * worker (§1). A bare name is run from PATH on the worker. */
-    int is_path_cmd = (strchr(bin, '/') == NULL);
+    int is_path_cmd = sched_is_bare_cmd(bin);
     if (!is_path_cmd) {
         struct stat st;
         if (stat(bin, &st) != 0) {
@@ -246,8 +285,10 @@ static void on_submit(conn_t *c, char *payload) {
             conn_sendf(c, MSG_SUBMIT_REJECT, "Scheduler cannot read '%s': %s", bin, strerror(errno));
             return;
         }
+    } else if (sched_find_in_path(bin, NULL, 0) < 0) {
+        conn_sendf(c, MSG_SUBMIT_REJECT, "Command '%s' not found in PATH", bin);
+        return;
     }
-    /* TODO(Sindhu, §1): check that a bare name really exists in PATH. */
 
     /* §4A: bounded queue. Reject right away; never block, never drop silently. */
     if (jobs_queued_count() >= MAX_QUEUED_JOBS) {
@@ -288,6 +329,107 @@ static void on_heartbeat(conn_t *c, char *payload) {
     g_pass_wanted = 1;                      /* §4A: a heartbeat arrived */
 }
 
+/* "id=<id> state=<COMPLETED|FAILED> exit=<code> sig=<sig> peak_rss_kb=<n> cpu_ms=<n> faults=<n>\n<reason>" */
+static void on_job_done(conn_t *c, char *payload) {
+    char *nl = strchr(payload, '\n');
+    char *reason_str = "";
+    if (nl) {
+        *nl = '\0';
+        reason_str = nl + 1;
+        size_t rlen = strlen(reason_str);
+        while (rlen > 0 && (reason_str[rlen - 1] == '\r' || reason_str[rlen - 1] == '\n'))
+            reason_str[--rlen] = '\0';
+    }
+
+    int id = -1, exit_code = 0, term_signal = 0;
+    long peak_rss_kb = 0, cpu_ms = 0, faults = 0;
+    job_state_t done_state = JOB_COMPLETED;
+    int have_id = 0, have_state = 0;
+
+    char *save = NULL;
+    for (char *tok = strtok_r(payload, " \t\r", &save); tok; tok = strtok_r(NULL, " \t\r", &save)) {
+        char *eq = strchr(tok, '=');
+        if (!eq) continue;
+        *eq = '\0';
+        const char *k = tok, *v = eq + 1;
+        if (!strcmp(k, "id")) {
+            if (parse_int(v, 1, INT_MAX, &id) == 0) have_id = 1;
+        } else if (!strcmp(k, "state")) {
+            if (!strcmp(v, "COMPLETED"))   { done_state = JOB_COMPLETED; have_state = 1; }
+            else if (!strcmp(v, "FAILED")) { done_state = JOB_FAILED;    have_state = 1; }
+        } else if (!strcmp(k, "exit")) {
+            (void)parse_int(v, INT_MIN, INT_MAX, &exit_code);
+        } else if (!strcmp(k, "sig")) {
+            (void)parse_int(v, 0, INT_MAX, &term_signal);
+        } else if (!strcmp(k, "peak_rss_kb")) {
+            peak_rss_kb = strtol(v, NULL, 10);
+        } else if (!strcmp(k, "cpu_ms")) {
+            cpu_ms = strtol(v, NULL, 10);
+        } else if (!strcmp(k, "faults")) {
+            faults = strtol(v, NULL, 10);
+        }
+    }
+
+    if (!have_id || !have_state) {
+        log_line(TAG, "Malformed JOB_DONE from Worker %d", c->worker_id);
+        return;
+    }
+
+    job_t *j = job_find(id);
+    worker_t *w = worker_find(c->worker_id);
+    if (!j) {
+        log_line(TAG, "Worker %d reported JOB_DONE for unknown Job %d", c->worker_id, id);
+        return;
+    }
+
+    if (j->state == JOB_RUNNING && j->worker_id == c->worker_id) {
+        if (w) worker_release(w, j);
+    } else if (j->state == JOB_QUEUED && j->worker_id == 0) {
+        j->worker_id = c->worker_id;
+    } else {
+        log_line(TAG, "Ignoring stale JOB_DONE for Job %d from Worker %d (state %s, assigned %d)",
+                 j->id, c->worker_id, job_state_name(j->state), j->worker_id);
+        return;
+    }
+
+    j->end_ms = now_ms();
+    j->exit_code = exit_code;
+    j->term_signal = term_signal;
+    if (peak_rss_kb > j->peak_rss_kb) j->peak_rss_kb = peak_rss_kb;
+    if (peak_rss_kb > 0) j->rss_kb = peak_rss_kb;
+    if (cpu_ms >= 0) j->cpu_ms = cpu_ms;
+    if (faults >= 0) j->page_faults = faults;
+
+    job_state_t prev = j->state;
+    if (done_state == JOB_COMPLETED) {
+        j->reason[0] = '\0';
+        job_set_state(j, JOB_COMPLETED);
+        char detail[96];
+        snprintf(detail, sizeof detail, "Worker %d, exit %d", c->worker_id, j->exit_code);
+        log_job_state_change(j, prev, JOB_COMPLETED, detail);
+        notify_job_completed(j);
+    } else {
+        if (reason_str[0]) {
+            snprintf(j->reason, sizeof j->reason, "%s", reason_str);
+        } else if (term_signal > 0) {
+            snprintf(j->reason, sizeof j->reason, "Terminated by signal %d", term_signal);
+        } else if (exit_code == 127) {
+            snprintf(j->reason, sizeof j->reason, "Exited with code 127 (command not found)");
+        } else if (exit_code != 0) {
+            snprintf(j->reason, sizeof j->reason, "Exited with code %d", exit_code);
+        } else {
+            snprintf(j->reason, sizeof j->reason, "Execution failed");
+        }
+        job_set_state(j, JOB_FAILED);
+        char detail[REASON_LEN + 48];
+        snprintf(detail, sizeof detail, "Worker %d, Reason: %s", c->worker_id, j->reason);
+        log_job_state_change(j, prev, JOB_FAILED, detail);
+        notify_job_failed(j);
+    }
+
+    g_pass_wanted = 1;                      /* §4A: a job finished */
+}
+
 /* ------------------------------------------------------------------ dispatch */
 
 static int is_client_request(uint16_t t) {
@@ -320,9 +462,9 @@ void handle_msg(conn_t *c, uint16_t type, char *payload, uint32_t len) {
 
     /* CONN_WORKER */
     switch (type) {
-    case MSG_HEARTBEAT: on_heartbeat(c, payload); return;
+    case MSG_HEARTBEAT:  on_heartbeat(c, payload); return;
+    case MSG_JOB_DONE:   on_job_done(c, payload); return;
     case MSG_JOB_OUTPUT:                    /* §5B / §6 */
-    case MSG_JOB_DONE:                      /* Day 3 */
     case MSG_DRAIN:                         /* §9 */
     case MSG_CACHE_HAVE:                    /* §13 */
     case MSG_CACHE_MISS:
@@ -344,8 +486,7 @@ void handle_close(conn_t *c) {
     } else if (c->kind == CONN_WORKER) {
         worker_t *w = worker_find(c->worker_id);
         if (w && w->state != WORKER_DEAD) {
-            log_line(TAG, "Worker %d -> DEAD (connection lost)", w->id);
-            w->state = WORKER_DEAD;
+            worker_set_state(w, WORKER_DEAD, "connection lost");
             /* TODO(Hitesh, §4C): move its RUNNING jobs RUNNING -> LOST -> QUEUED. */
         }
         if (w) w->conn = -1;
