@@ -102,9 +102,9 @@ Shared live checklist: https://claude.ai/artifact/YTUXgqjBWGgbi6ojHjM3e1 (tick b
 - [ ] Remove the job dir after the final report
 
 **Sindhu**
-- [ ] `[Event]` pushes to the owner only: RUNNING, COMPLETED, FAILED + reason (§3)
-- [ ] Log every job/worker state change and scheduling decision through `log_line` (§7)
-- [ ] `status` shows state and assigned worker; `nodes` table matches the spec layout
+- [x] `[Event]` pushes to the owner only: RUNNING, COMPLETED, FAILED + reason (§3)
+- [x] Log every job/worker state change and scheduling decision through `log_line` (§7)
+- [x] `status` shows state and assigned worker; `nodes` table matches the spec layout
 
 **Done when:** PRIORITY ordering and aging behave as specified. `infinite_loop -time 3` fails with "Wall-clock timeout exceeded (3s limit)".
 

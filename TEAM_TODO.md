@@ -3,7 +3,7 @@
 Things that came up while reviewing Day 1 and building Day 2 that aren't
 checkboxes in PLAN.md. Tick them here (or delete the line) when done.
 
-_Last updated: 22 Nov 2026 (Hitesh)_
+_Last updated: 23 Nov 2026 (Sindhu)_
 
 ## Everyone
 
@@ -25,17 +25,17 @@ _Last updated: 22 Nov 2026 (Hitesh)_
 
 ## Sindhu
 
-- [ ] **`sched_send_assign_job()` must not use `send_msg()` on a raw fd.** Scheduler sockets are non-blocking now (§4A), so a large binary would fail halfway with EAGAIN and corrupt the stream. Use the buffered writer instead:
+- [x] **`sched_send_assign_job()` must not use `send_msg()` on a raw fd.** Scheduler sockets are non-blocking now (§4A), so a large binary would fail halfway with EAGAIN and corrupt the stream. Use the buffered writer instead:
   ```c
   conn_t *c = conn_find(w->conn);          /* worker_t.conn is a connection ID, not an fd */
   conn_send(c, MSG_ASSIGN_JOB, frame, len); /* queues; the loop flushes on POLLOUT */
   ```
   The `sched_assign_job(int worker_fd, ...)` signatures should take a `conn_t *` (or the worker) instead.
-- [ ] **Wire PATH detection into submit.** `on_submit()` in `src_scheduler/handlers.c` has `TODO(Sindhu, §1)`: call `sched_find_in_path()` so `submit nosuchcmd` is rejected at submit time instead of failing on the worker.
-- [ ] **Day 3 events:** use `notify_owner(job, "Job %d RUNNING on Worker %d.", ...)` from `handlers.c`. It sends `MSG_EVENT` to every session logged in under the job owner's name, so a reconnected client still gets its events.
-- [ ] **Day 3 `status`:** the scheduler already answers with Status, User, Assigned to, Binary and Request (`on_status()` in `handlers.c`). Extend that function rather than writing a second one.
+- [x] **Wire PATH detection into submit.** `on_submit()` in `src_scheduler/handlers.c` has `TODO(Sindhu, §1)`: call `sched_find_in_path()` so `submit nosuchcmd` is rejected at submit time instead of failing on the worker.
+- [x] **Day 3 events:** use `notify_owner(job, "Job %d RUNNING on Worker %d.", ...)` from `handlers.c`. It sends `MSG_EVENT` to every session logged in under the job owner's name, so a reconnected client still gets its events.
+- [x] **Day 3 `status`:** the scheduler already answers with Status, User, Assigned to, Binary and Request (`on_status()` in `handlers.c`). Extend that function rather than writing a second one.
 - [ ] **Username check is in two places now:** `protocol_valid_username()` in `protocol.h` and `valid_username()` in `handlers.c`. Hitesh will switch the scheduler to the shared one.
-- [ ] FYI: Hitesh restored your `progs` Makefile target (it was dropped in `73bb78f`) and silenced a warning in `tests/progs/infinite_loop.c`.
+- [x] FYI: Hitesh restored your `progs` Makefile target (it was dropped in `73bb78f`) and silenced a warning in `tests/progs/infinite_loop.c`.
 
 ## Hitesh
 
