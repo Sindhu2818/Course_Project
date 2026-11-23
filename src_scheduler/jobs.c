@@ -1,6 +1,7 @@
 /* Job table (§4A). Jobs are never removed: `status` must work for finished
  * jobs too, so the table only grows. Job N lives at index N - FIRST_JOB_ID. */
 #include "scheduler.h"
+#include "log.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -62,6 +63,38 @@ void job_set_state(job_t *j, job_state_t s) {
     if (counts_against_queue(s))        nqueued++;
     if (s == JOB_QUEUED && j->state != JOB_QUEUED) j->queued_since_ms = now_ms();
     j->state = s;
+}
+
+/* §7: log every job state transition through log_line(). */
+void log_job_state_change(const job_t *j, job_state_t from, job_state_t to, const char *detail) {
+    if (!j) return;
+    if (detail && detail[0]) {
+        log_line("SCHEDULER", "Job %d %s -> %s (%s)",
+                 j->id, job_state_name(from), job_state_name(to), detail);
+    } else {
+        log_line("SCHEDULER", "Job %d %s -> %s",
+                 j->id, job_state_name(from), job_state_name(to));
+    }
+}
+
+/* §7, §4D, §13: log every scheduling decision (which worker was chosen, and why). */
+void log_sched_decision(const job_t *j, const worker_t *chosen,
+                        const worker_t *other, const char *reason) {
+    if (!j || !chosen) return;
+    if (other && reason && reason[0]) {
+        log_line("SCHEDULER", "Job %d -> Worker %d (chosen over %d: %s)",
+                 j->id, chosen->id, other->id, reason);
+    } else if (other) {
+        log_line("SCHEDULER", "Job %d -> Worker %d (chosen over %d: CPU %d%% vs %d%%)",
+                 j->id, chosen->id, other->id, chosen->cpu_pct, other->cpu_pct);
+    } else if (reason && reason[0]) {
+        log_line("SCHEDULER", "Job %d -> Worker %d (%s)",
+                 j->id, chosen->id, reason);
+    } else {
+        log_line("SCHEDULER", "Job %d -> Worker %d (free: %d/%d cores, %d/%dMB RAM, %d/%d GPU)",
+                 j->id, chosen->id, chosen->free_cores, chosen->cores,
+                 chosen->free_ram_mb, chosen->ram_mb, chosen->free_gpu, chosen->gpu);
+    }
 }
 
 void jobs_free_all(void) {

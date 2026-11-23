@@ -143,6 +143,9 @@ int    jobs_count(void);                        /* total jobs ever created */
 int    jobs_queued_count(void);                 /* jobs counted against MAX_QUEUED_JOBS */
 int    job_effective_prio(const job_t *j, long now);
 void   job_set_state(job_t *j, job_state_t s);
+void   log_job_state_change(const job_t *j, job_state_t from, job_state_t to, const char *detail);
+void   log_sched_decision(const job_t *j, const worker_t *chosen,
+                          const worker_t *other, const char *reason);
 void   jobs_free_all(void);
 
 /* workers.c: table of every worker ever registered, indexed by id */
@@ -153,6 +156,7 @@ int       workers_count(void);
 int       worker_fits(const worker_t *w, const job_t *j); /* ALIVE + enough free resources */
 void      worker_allocate(worker_t *w, const job_t *j);
 void      worker_release(worker_t *w, const job_t *j);
+void      worker_set_state(worker_t *w, worker_state_t s, const char *reason);
 void      workers_free_all(void);
 
 /* conn.c: every open TCP connection, with a non-blocking frame reader and a
@@ -199,6 +203,9 @@ void    conns_free_all(void);
 void handle_msg(conn_t *c, uint16_t type, char *payload, uint32_t len);
 void handle_close(conn_t *c);                   /* called just before a connection is destroyed */
 void notify_owner(const job_t *j, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+void notify_job_running(const job_t *j, int worker_id);
+void notify_job_completed(const job_t *j);
+void notify_job_failed(const job_t *j);
 
 /* loop.c */
 extern int g_pass_wanted;                       /* set when something happened that may start jobs */
@@ -208,7 +215,7 @@ int  sched_run(void);                           /* returns exit status */
 int  sched_is_bare_cmd(const char *cmd);
 int  sched_find_in_path(const char *cmd, char *resolved_out, size_t cap);
 int  sched_load_binary(job_t *j, void **data_out, size_t *len_out);
-int  sched_send_assign_job(int worker_fd, const job_t *j, const void *bin_data, size_t bin_len);
-int  sched_assign_job(int worker_fd, job_t *j);
+int  sched_send_assign_job(worker_t *w, const job_t *j, const void *bin_data, size_t bin_len);
+int  sched_assign_job(worker_t *w, job_t *j);
 
 #endif

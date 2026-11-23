@@ -103,8 +103,10 @@ int sched_load_binary(job_t *j, void **data_out, size_t *len_out) {
     return 0;
 }
 
-int sched_send_assign_job(int worker_fd, const job_t *j, const void *bin_data, size_t bin_len) {
-    if (worker_fd < 0 || !j) return -1;
+int sched_send_assign_job(worker_t *w, const job_t *j, const void *bin_data, size_t bin_len) {
+    if (!w || !j) return -1;
+    conn_t *c = conn_find(w->conn);
+    if (!c) return -1;
 
     int send_bytes = (!j->is_path_cmd && bin_data != NULL && bin_len > 0);
     const char *hash = j->bin_hash[0] ? j->bin_hash : "-";
@@ -127,25 +129,42 @@ int sched_send_assign_job(int worker_fd, const job_t *j, const void *bin_data, s
         memcpy(frame + hdr_len, bin_data, bin_len);
     }
 
-    int rc = send_msg(worker_fd, MSG_ASSIGN_JOB, frame, (uint32_t)payload_len);
+    int rc = conn_send(c, MSG_ASSIGN_JOB, frame, (uint32_t)payload_len);
     free(frame);
     if (rc < 0) return -1;
 
     if (send_bytes) {
         log_line("SCHEDULER", "Job %d: sent %s (%zu bytes) -> Worker %d",
-                 j->id, j->binary, bin_len, j->worker_id);
+                 j->id, j->binary, bin_len, w->id);
     } else {
         log_line("SCHEDULER", "Job %d: assigned command %s (no file transfer) -> Worker %d",
-                 j->id, j->binary, j->worker_id);
+                 j->id, j->binary, w->id);
     }
     return 0;
 }
 
-int sched_assign_job(int worker_fd, job_t *j) {
+/* Loads binary, queues MSG_ASSIGN_JOB on w->conn, marks j RUNNING on w,
+ * logs the job state transition (§7), and pushes the RUNNING [Event] to j's owner (§3). */
+int sched_assign_job(worker_t *w, job_t *j) {
+    if (!w || !j) return -1;
     void *bin_data = NULL;
     size_t bin_len = 0;
     if (sched_load_binary(j, &bin_data, &bin_len) < 0) return -1;
-    int rc = sched_send_assign_job(worker_fd, j, bin_data, bin_len);
+    int rc = sched_send_assign_job(w, j, bin_data, bin_len);
     free(bin_data);
-    return rc;
+    if (rc < 0) return -1;
+
+    job_state_t prev = (j->state == JOB_RUNNING) ? JOB_QUEUED : j->state;
+    j->worker_id = w->id;
+    if (!j->start_ms) j->start_ms = now_ms();
+    job_set_state(j, JOB_RUNNING);
+
+    char detail[64];
+    if (j->attempts > 0)
+        snprintf(detail, sizeof detail, "on Worker %d, attempt %d", w->id, j->attempts + 1);
+    else
+        snprintf(detail, sizeof detail, "on Worker %d", w->id);
+    log_job_state_change(j, prev, JOB_RUNNING, detail);
+    notify_job_running(j, w->id);
+    return 0;
 }

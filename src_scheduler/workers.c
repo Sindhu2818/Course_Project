@@ -2,6 +2,7 @@
  * ID, so entries are never reused; a gone worker just stays DEAD.
  * Worker N lives at index N - FIRST_WORKER_ID. */
 #include "scheduler.h"
+#include "log.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -68,6 +69,23 @@ void worker_release(worker_t *w, const job_t *j) {
     if (w->free_cores  > w->cores)  w->free_cores  = w->cores;
     if (w->free_ram_mb > w->ram_mb) w->free_ram_mb = w->ram_mb;
     if (w->free_gpu    > w->gpu)    w->free_gpu    = w->gpu;
+}
+
+/* §7: log every worker state transition through log_line(). */
+void worker_set_state(worker_t *w, worker_state_t s, const char *reason) {
+    if (!w || w->state == s) return;
+    worker_state_t prev = w->state;
+    w->state = s;
+    if (prev == WORKER_SUSPECTED && s == WORKER_ALIVE) {
+        if (reason && reason[0])
+            log_line("SCHEDULER", "Worker %d SUSPECTED -> ALIVE (%s)", w->id, reason);
+        else
+            log_line("SCHEDULER", "Worker %d SUSPECTED -> ALIVE", w->id);
+    } else if (reason && reason[0]) {
+        log_line("SCHEDULER", "Worker %d -> %s (%s)", w->id, worker_state_name(s), reason);
+    } else {
+        log_line("SCHEDULER", "Worker %d -> %s", w->id, worker_state_name(s));
+    }
 }
 
 void workers_free_all(void) {
