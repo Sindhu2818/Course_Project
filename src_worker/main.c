@@ -3,8 +3,10 @@
  *   ./worker [<scheduler_ip> <scheduler_port>] -cores <num> -ram <MB>
  *            [-gpu <num>] [-discovery-port <port>]
  *
- * Day 1 skeleton: it finds the scheduler and then idles on stdin. Connecting,
- * registering and running jobs are added on the following days.
+ * Day 2: finds the scheduler, registers, sends a heartbeat every 2 s and runs
+ * each ASSIGN_JOB with exec_start_job(). Finished jobs are reaped with a
+ * non-blocking waitpid() on every loop turn; the SIGCHLD self-pipe, output
+ * streaming and JOB_DONE come on Day 3.
  */
 #include "worker.h"
 #include "discovery.h"
@@ -18,12 +20,29 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <time.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
+#define HEARTBEAT_MS   2000            /* §4C */
+#define MAX_LOCAL_JOBS 256
+
 worker_config_t g_wcfg;
+static int  g_worker_id = 0;
+static char g_tag[32] = WORKER_TAG;    /* "WORKER <id>" once registered */
+
+typedef struct { int id; pid_t pid; } running_job_t;
+static running_job_t g_jobs[MAX_LOCAL_JOBS];
+static int g_njobs = 0;
 volatile sig_atomic_t g_stop = 0;
 
 static void on_signal(int s) { (void)s; g_stop = 1; }
+
+static long long now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
 
 static void usage(const char *prog) {
     fprintf(stderr,
@@ -140,10 +159,102 @@ static void on_admin_command(const char *cmd, void *ctx) {
     (void)ctx;
     if (!strcasecmp(cmd, "drain")) {
         /* Real draining (DRAIN message, finish jobs, exit) is section 9. */
-        log_line(WORKER_TAG, "Drain requested (stub): exiting.");
+        log_line(g_tag, "Drain requested (stub): exiting.");
         g_stop = 1;
     } else {
-        log_line(WORKER_TAG, "Unknown command '%s'. Available: drain", cmd);
+        log_line(g_tag, "Unknown command '%s'. Available: drain", cmd);
+    }
+}
+
+/* cpu% for the heartbeat: 1-minute load average / cores x 100, capped (§4D). */
+static int cpu_load_pct(void) {
+    double la[1];
+    if (getloadavg(la, 1) < 1) return 0;
+    int cores = sysinfo_cores();
+    int pct = (int)(la[0] / cores * 100.0 + 0.5);
+    return pct < 0 ? 0 : pct > 100 ? 100 : pct;
+}
+
+/* Connect and register; returns the socket or -1. Fills g_worker_id and g_tag. */
+static int connect_and_register(const char *ip, int port) {
+    log_line(g_tag, "Connecting to scheduler at %s:%d...", ip, port);
+    int fd = tcp_connect_timeout(ip, port, 5000, &g_stop);
+    if (fd < 0) {
+        log_line(g_tag, "ERROR: cannot connect to scheduler at %s:%d.", ip, port);
+        return -1;
+    }
+    if (send_msgf(fd, MSG_REGISTER_WORKER, "cores=%d ram=%d gpu=%d",
+                  g_wcfg.cores, g_wcfg.ram_mb, g_wcfg.gpu) < 0) {
+        log_line(g_tag, "ERROR: failed to send registration.");
+        close(fd);
+        return -1;
+    }
+    msg_t m;
+    if (recv_msg(fd, &m) < 0) {
+        log_line(g_tag, "ERROR: scheduler closed the connection during registration.");
+        close(fd);
+        return -1;
+    }
+    if (m.type != MSG_REGISTER_OK || sscanf(m.payload, "%d", &g_worker_id) != 1 || g_worker_id < 1) {
+        log_line(g_tag, "ERROR: registration rejected: %s", m.type == MSG_ERROR ? m.payload : "unexpected reply");
+        msg_free(&m);
+        close(fd);
+        return -1;
+    }
+    msg_free(&m);
+    snprintf(g_tag, sizeof g_tag, "%s %d", WORKER_TAG, g_worker_id);
+    log_line(g_tag, "Registered successfully. ID: %d. Capacity: %d Cores, %dMB RAM, %d GPU.",
+             g_worker_id, g_wcfg.cores, g_wcfg.ram_mb, g_wcfg.gpu);
+    return fd;
+}
+
+static void send_heartbeat(int fd) {
+    if (send_msgf(fd, MSG_HEARTBEAT, "cpu=%d jobs=%d", cpu_load_pct(), g_njobs) < 0)
+        log_line(g_tag, "WARNING: heartbeat send failed.");
+}
+
+static void on_assign_job(const msg_t *m) {
+    worker_job_spec_t spec;
+    if (worker_parse_assign_job(m, &spec) < 0) {
+        log_line(g_tag, "ERROR: malformed ASSIGN_JOB ignored.");
+        return;
+    }
+    log_line(g_tag, "Job %d ASSIGNED (%s), forking...", spec.id, spec.cmd);
+    if (g_njobs >= MAX_LOCAL_JOBS) {
+        log_line(g_tag, "ERROR: Job %d: too many local jobs, not started.", spec.id);
+        return;
+    }
+    if (worker_stage_job_binary(&spec) < 0) {
+        log_line(g_tag, "ERROR: Job %d: could not prepare %s, not started.", spec.id, spec.job_dir);
+        return;
+    }
+    pid_t pid = exec_start_job(&spec);
+    if (pid < 0) {
+        log_line(g_tag, "ERROR: Job %d: fork failed: %s", spec.id, strerror(errno));
+        return;
+    }
+    g_jobs[g_njobs].id = spec.id;
+    g_jobs[g_njobs].pid = pid;
+    g_njobs++;
+    log_line(g_tag, "Job %d RUNNING (pid %d, %ds limit, %dMB).", spec.id, (int)pid,
+             spec.time_limit_s, spec.ram_mb);
+}
+
+/* Non-blocking reap so finished jobs never linger as zombies. Day 3 replaces
+ * this with the SIGCHLD self-pipe and reports JOB_DONE to the scheduler. */
+static void reap_jobs(void) {
+    int st;
+    pid_t pid;
+    while ((pid = waitpid(-1, &st, WNOHANG)) > 0) {
+        for (int i = 0; i < g_njobs; i++) {
+            if (g_jobs[i].pid != pid) continue;
+            if (WIFEXITED(st))
+                log_line(g_tag, "Job %d exited with code %d.", g_jobs[i].id, WEXITSTATUS(st));
+            else if (WIFSIGNALED(st))
+                log_line(g_tag, "Job %d terminated by signal %d.", g_jobs[i].id, WTERMSIG(st));
+            g_jobs[i] = g_jobs[--g_njobs];
+            break;
+        }
     }
 }
 
@@ -173,25 +284,56 @@ int main(int argc, char **argv) {
      * interrupted, so until here the default Ctrl+C action ends the worker at once. */
     install_signals();
 
-    log_line(WORKER_TAG, "Day 1 skeleton: not connecting yet. Type 'drain' or press Ctrl+C to exit.");
+    if (exec_init() < 0) return 1;
+    int sched_fd = connect_and_register(ip, port);
+    if (sched_fd < 0) return 1;
+    log_line(g_tag, "Heartbeat active. Waiting for jobs...");
+    send_heartbeat(sched_fd);
+    long long next_hb = now_ms() + HEARTBEAT_MS;
 
     admin_reader_t admin;
     admin_init(&admin, STDIN_FILENO);
     while (!g_stop) {
-        struct pollfd p[1];
+        struct pollfd p[2];
         nfds_t n = 0;
-        if (admin_fd(&admin) >= 0) { p[0].fd = admin_fd(&admin); p[0].events = POLLIN; p[0].revents = 0; n = 1; }
-        int r = poll(p, n, 1000);       /* later days: this loop also owns sockets + the self-pipe */
-        if (r < 0) {
-            if (errno == EINTR) continue;
-            break;
+        p[n].fd = sched_fd; p[n].events = POLLIN; p[n].revents = 0; n++;
+        int admin_i = -1;
+        if (admin_fd(&admin) >= 0) {
+            admin_i = (int)n;
+            p[n].fd = admin_fd(&admin); p[n].events = POLLIN; p[n].revents = 0; n++;
         }
-        if (n == 1 && r > 0) {
-            if (p[0].revents & POLLNVAL) admin_close(&admin);        /* e.g. stdin is /dev/null on old macOS */
-            else if (p[0].revents & (POLLIN | POLLHUP | POLLERR)) admin_on_readable(&admin, on_admin_command, NULL);
+        long long wait = next_hb - now_ms();
+        if (wait > 500) wait = 500;     /* short, so reap_jobs() runs often until Day 3's self-pipe */
+        if (wait < 0) wait = 0;
+        int r = poll(p, n, (int)wait);
+        if (r < 0 && errno != EINTR) break;
+
+        if (r > 0 && p[0].revents) {
+            msg_t m;
+            if (recv_msg(sched_fd, &m) < 0) {
+                /* TODO(Pavan, §2B/§4C): kill running jobs and rediscover + re-register. */
+                log_line(g_tag, "Lost connection to scheduler.");
+                break;
+            }
+            if (m.type == MSG_ASSIGN_JOB) on_assign_job(&m);
+            else if (m.type == MSG_ERROR) log_line(g_tag, "Scheduler error: %s", m.payload);
+            else log_line(g_tag, "Ignoring message type %u from scheduler.", m.type);
+            msg_free(&m);
+        }
+        if (r > 0 && admin_i >= 0) {
+            short re = p[admin_i].revents;
+            if (re & POLLNVAL) admin_close(&admin);    /* e.g. stdin is /dev/null on old macOS */
+            else if (re & (POLLIN | POLLHUP | POLLERR)) admin_on_readable(&admin, on_admin_command, NULL);
+        }
+
+        reap_jobs();
+        if (now_ms() >= next_hb) {
+            send_heartbeat(sched_fd);
+            next_hb = now_ms() + HEARTBEAT_MS;
         }
     }
 
-    log_line(WORKER_TAG, "Shutting down.");
+    log_line(g_tag, "Shutting down.");
+    close(sched_fd);
     return 0;
 }
