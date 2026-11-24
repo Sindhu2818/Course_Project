@@ -123,8 +123,8 @@ Shared live checklist: https://claude.ai/artifact/YTUXgqjBWGgbi6ojHjM3e1 (tick b
 - [ ] `writes_home` gets "Permission denied" under sudo
 
 **Sindhu**
-- [ ] `tests/m1_check.sh` covering the spec's example sessions
-- [ ] README: build, run, protocol overview
+- [x] `tests/m1_check.sh` covering the spec's example sessions
+- [x] README: build, run, protocol overview
 
 **Done when:** every M1 section (2, 3, 4A–B, 5A–B, 7) demoed. Tag `m1`.
 
