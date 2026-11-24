@@ -84,4 +84,19 @@ int   exec_is_root(void);
 /* Forks the job. Returns the child pid (the job's process group id too), or -1. */
 pid_t exec_start_job(const worker_job_spec_t *spec);
 
+/* monitor.c: running jobs, wall-clock deadlines, SIGCHLD reaping, output tail, JOB_DONE (§5A, §5B) */
+#define MONITOR_MAX_JOBS 256
+#define MONITOR_TAIL_MS  500            /* send new output.log bytes this often (§5B) */
+
+int       monitor_init(void);           /* SIGCHLD self-pipe; -1 on failure */
+int       monitor_fd(void);             /* poll() this for POLLIN, then call monitor_reap() */
+int       monitor_count(void);          /* jobs currently running */
+int       monitor_has_room(void);
+int       monitor_add(const worker_job_spec_t *spec, pid_t pid);
+void      monitor_reap(int sched_fd, const char *tag);   /* wait4 + final report + cleanup */
+void      monitor_tick(int sched_fd, const char *tag);   /* deadlines + output tail; call every turn */
+long long monitor_next_wake_ms(void);   /* earliest deadline or tail time */
+long long monitor_now_ms(void);         /* CLOCK_MONOTONIC in ms */
+void      monitor_kill_all(const char *tag);
+
 #endif
