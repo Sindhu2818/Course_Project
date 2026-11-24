@@ -96,10 +96,10 @@ Shared live checklist: https://claude.ai/artifact/YTUXgqjBWGgbi6ojHjM3e1 (tick b
 - [ ] Free/used accounting for cores, RAM and GPU per worker
 
 **Pavan**
-- [ ] Wall-clock deadline timer → SIGKILL, reason recorded (§5A)
-- [ ] SIGCHLD self-pipe + `waitpid`, no zombies
-- [ ] Tail `output.log` every 500 ms → JOB_OUTPUT; send the remainder, then JOB_DONE (§5B)
-- [ ] Remove the job dir after the final report
+- [x] Wall-clock deadline timer → SIGKILL, reason recorded (§5A)
+- [x] SIGCHLD self-pipe + `waitpid`, no zombies
+- [x] Tail `output.log` every 500 ms → JOB_OUTPUT; send the remainder, then JOB_DONE (§5B)
+- [x] Remove the job dir after the final report
 
 **Sindhu**
 - [x] `[Event]` pushes to the owner only: RUNNING, COMPLETED, FAILED + reason (§3)
