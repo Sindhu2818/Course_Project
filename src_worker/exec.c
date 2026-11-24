@@ -90,8 +90,8 @@ static void child_chown_dir(const char *dir) {
     closedir(d);
 }
 
-static void child_setrlimit(int res, rlim_t v, const char *name) {
-    struct rlimit rl = { v, v };
+static void child_setrlimit(int res, rlim_t soft, rlim_t hard, const char *name) {
+    struct rlimit rl = { soft, hard };
     if (setrlimit(res, &rl) == 0) return;
 #ifdef __APPLE__
     /* macOS does not enforce RLIMIT_AS (§5A); the RSS watchdog covers it later. */
@@ -141,9 +141,13 @@ static void run_child(const worker_job_spec_t *spec) {
     }
 
     /* Steps 3-5: limits. */
-    child_setrlimit(RLIMIT_CPU, (rlim_t)spec->time_limit_s, "RLIMIT_CPU");
-    child_setrlimit(RLIMIT_AS, (rlim_t)spec->ram_mb * 1024 * 1024, "RLIMIT_AS");
-    child_setrlimit(RLIMIT_NPROC, (rlim_t)EXEC_NPROC_LIMIT, "RLIMIT_NPROC");
+    /* Hard CPU limit one second above soft: the kernel sends SIGXCPU first, so
+     * monitor.c can tell a CPU-limit kill apart and report it as a timeout. */
+    rlim_t cpu = (rlim_t)spec->time_limit_s;
+    child_setrlimit(RLIMIT_CPU, cpu, cpu + 1, "RLIMIT_CPU");
+    rlim_t mem = (rlim_t)spec->ram_mb * 1024 * 1024;
+    child_setrlimit(RLIMIT_AS, mem, mem, "RLIMIT_AS");
+    child_setrlimit(RLIMIT_NPROC, (rlim_t)EXEC_NPROC_LIMIT, (rlim_t)EXEC_NPROC_LIMIT, "RLIMIT_NPROC");
 
     char *argv[] = { (char *)spec->exec_arg, NULL };
     execvp(argv[0], argv);
