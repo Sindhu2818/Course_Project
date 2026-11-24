@@ -8,6 +8,7 @@
 #include <limits.h>
 #include <signal.h>
 #include <stddef.h>
+#include <sys/types.h>
 #include "net.h"
 #include "protocol.h"
 
@@ -71,5 +72,16 @@ typedef struct {
 
 int  worker_parse_assign_job(const msg_t *m, worker_job_spec_t *out);
 int  worker_stage_job_binary(worker_job_spec_t *spec);
+
+/* exec.c: fork + execvp a staged job with §5A isolation and §5B output capture */
+#define EXEC_JOB_USER      "nobody"     /* unprivileged user every job runs as */
+#define EXEC_NPROC_LIMIT   64           /* RLIMIT_NPROC: per user, shared by all jobs (§5A) */
+#define EXEC_OUTPUT_LOG    "output.log" /* stdout + stderr, inside the job dir (§5B) */
+#define EXEC_SETUP_FAILED  126          /* child exit code when isolation setup failed */
+
+int   exec_init(void);                  /* once at startup: root check, look up nobody. -1 = fatal */
+int   exec_is_root(void);
+/* Forks the job. Returns the child pid (the job's process group id too), or -1. */
+pid_t exec_start_job(const worker_job_spec_t *spec);
 
 #endif

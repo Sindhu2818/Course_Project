@@ -11,3 +11,4 @@
 /tests/progs/fpe
 /tests/progs/writes_home
 /tests/progs/checkpoint_counter
+/exec_test

@@ -1,0 +1,142 @@
+/* Unit test for the worker job runner (src_worker/exec.c, §5A/§5B).
+ *
+ * Builds real MSG_ASSIGN_JOB payloads, stages them with cache.c, runs them with
+ * exec_start_job() and checks exit status and output.log.
+ *
+ *   make exec_test progs && ./exec_test          # as a normal user
+ *   make exec_test progs && sudo ./exec_test     # also checks the privilege drop
+ *
+ * Run from the repo root (it reads the programs in tests/progs).
+ */
+#include "worker.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <pwd.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+static int failures = 0;
+
+#define CHECK(cond, ...) do { \
+    if (cond) printf("  ok    "); else { printf("  FAIL  "); failures++; } \
+    printf(__VA_ARGS__); printf("\n"); } while (0)
+
+static char *read_file(const char *path, size_t *len_out) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    char *buf = malloc((size_t)(n > 0 ? n : 0) + 1);
+    size_t got = n > 0 ? fread(buf, 1, (size_t)n, f) : 0;
+    buf[got] = '\0';
+    fclose(f);
+    if (len_out) *len_out = got;
+    return buf;
+}
+
+/* Runs one job; returns the waitpid() status and fills log (malloc'd). */
+static int run_job(int id, const char *cmd, int path_cmd, int ram, int time_s, char **log) {
+    size_t bin_len = 0;
+    char *bin = NULL;
+    if (!path_cmd) {
+        bin = read_file(cmd, &bin_len);
+        if (!bin) { fprintf(stderr, "cannot read %s (run `make progs` from the repo root)\n", cmd); exit(2); }
+    }
+    char hdr[PATH_MAX + 256];
+    int hl = snprintf(hdr, sizeof hdr,
+                      "id=%d cores=1 ram=%d gpu=0 time=%d path_cmd=%d cached=0 hash=- cmd=%s\n",
+                      id, ram, time_s, path_cmd, cmd);
+    msg_t m = { .type = MSG_ASSIGN_JOB, .len = (uint32_t)(hl + bin_len) };
+    m.payload = malloc(m.len + 1);
+    memcpy(m.payload, hdr, (size_t)hl);
+    if (bin_len) memcpy(m.payload + hl, bin, bin_len);
+    m.payload[m.len] = '\0';
+    free(bin);
+
+    worker_job_spec_t spec;
+    if (worker_parse_assign_job(&m, &spec) < 0 || worker_stage_job_binary(&spec) < 0) {
+        fprintf(stderr, "job %d: parse/stage failed\n", id);
+        exit(2);
+    }
+    pid_t pid = exec_start_job(&spec);
+    if (pid < 0) { perror("exec_start_job"); exit(2); }
+    int st = 0;
+    while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+
+    char lp[PATH_MAX + 32];
+    snprintf(lp, sizeof lp, "%s/%s", spec.job_dir, EXEC_OUTPUT_LOG);
+    *log = read_file(lp, NULL);
+    if (!*log) *log = strdup("");
+
+    char rm[PATH_MAX + 32];
+    snprintf(rm, sizeof rm, "rm -rf %s", spec.job_dir);   /* test cleanup only */
+    if (system(rm) != 0) fprintf(stderr, "cleanup of %s failed\n", spec.job_dir);
+    free(m.payload);
+    return st;
+}
+
+static int exited(int st, int code) { return WIFEXITED(st) && WEXITSTATUS(st) == code; }
+
+int main(void) {
+    if (exec_init() < 0) return 2;
+    int root = exec_is_root();
+    int base = 900000 + (int)(getpid() % 10000) * 10;   /* job ids unlikely to clash */
+    char *log;
+    int st;
+
+    printf("exec_test (%s)\n", root ? "root: privilege drop checked" : "not root: privilege drop skipped");
+
+    st = run_job(base + 1, "ls", 1, 256, 5, &log);
+    CHECK(exited(st, 0), "PATH command 'ls' exits 0");
+    CHECK(strstr(log, EXEC_OUTPUT_LOG) != NULL, "ls ran inside the job dir (lists output.log)");
+    free(log);
+
+    st = run_job(base + 2, "tests/progs/hello", 0, 256, 5, &log);
+    CHECK(exited(st, 0), "transferred binary exits 0");
+    CHECK(strstr(log, "Hello from OSN job") != NULL, "its stdout went to output.log");
+    free(log);
+
+    st = run_job(base + 3, "osn_no_such_command", 1, 256, 5, &log);
+    CHECK(exited(st, 127), "unknown command exits 127 (got %s %d)",
+          WIFEXITED(st) ? "exit" : "signal", WIFEXITED(st) ? WEXITSTATUS(st) : WTERMSIG(st));
+    CHECK(strstr(log, "osn_no_such_command") != NULL, "the execvp error went to output.log");
+    free(log);
+
+    st = run_job(base + 4, "tests/progs/infinite_loop", 0, 256, 1, &log);
+    CHECK(WIFSIGNALED(st) && (WTERMSIG(st) == SIGXCPU || WTERMSIG(st) == SIGKILL),
+          "RLIMIT_CPU stops a busy loop after 1 s CPU (signal %d)", WIFSIGNALED(st) ? WTERMSIG(st) : 0);
+    free(log);
+
+#ifndef __APPLE__
+    st = run_job(base + 5, "tests/progs/mem_leak", 0, 64, 10, &log);
+    CHECK(!exited(st, 0), "RLIMIT_AS stops mem_leak at -ram 64 (status 0x%x)", st);
+    free(log);
+#endif
+
+    st = run_job(base + 6, "tests/progs/sleeper", 0, 256, 5, &log);
+    CHECK(!WIFSIGNALED(st), "sleeper is not killed by the limits");
+    free(log);
+
+    if (root) {
+        struct passwd *pw = getpwnam(EXEC_JOB_USER);
+        char want[32];
+        snprintf(want, sizeof want, "%d", (int)pw->pw_uid);
+        st = run_job(base + 7, "id", 1, 256, 5, &log);
+        char *uid = strstr(log, "uid=");
+        CHECK(uid && !strncmp(uid + 4, want, strlen(want)), "job runs as %s (uid %s): %.40s",
+              EXEC_JOB_USER, want, log);
+        free(log);
+
+        st = run_job(base + 8, "tests/progs/writes_home", 0, 256, 5, &log);
+        CHECK(strstr(log, "Permission denied") != NULL, "writes_home gets Permission denied");
+        free(log);
+    }
+
+    printf(failures ? "%d check(s) FAILED\n" : "all checks passed\n", failures);
+    return failures ? 1 : 0;
+}
