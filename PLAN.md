@@ -73,11 +73,11 @@ Shared live checklist: https://claude.ai/artifact/YTUXgqjBWGgbi6ojHjM3e1 (tick b
 - [x] Worker registration with IDs from 1001, plus the connect log line
 
 **Pavan**
-- [ ] Job runner: `fork` + `execvp`, never `system()` (§5)
-- [ ] Per-job dir `/tmp/osn_job_<id>`, binary copy, chown to nobody
-- [ ] `setgid` then `setuid` to nobody, checking return values; if not root, print a warning and skip (§5A)
-- [ ] RLIMIT_CPU, RLIMIT_AS, RLIMIT_NPROC (64)
-- [ ] stdout/stderr → `output.log` before exec (§5B)
+- [x] Job runner: `fork` + `execvp`, never `system()` (§5)
+- [x] Per-job dir `/tmp/osn_job_<id>`, binary copy, chown to nobody
+- [x] `setgid` then `setuid` to nobody, checking return values; if not root, print a warning and skip (§5A)
+- [x] RLIMIT_CPU, RLIMIT_AS, RLIMIT_NPROC (64)
+- [x] stdout/stderr → `output.log` before exec (§5B)
 
 **Sindhu**
 - [x] Binary transfer: scheduler reads the file, detects bare PATH commands (§1)
