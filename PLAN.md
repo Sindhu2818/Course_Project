@@ -90,10 +90,10 @@ Shared live checklist: https://claude.ai/artifact/YTUXgqjBWGgbi6ojHjM3e1 (tick b
 ## Day 3 · Mon 23 Nov · M1: Scheduling pass and job limits
 
 **Hitesh**
-- [ ] Scheduling pass: order → match → choose → no-match (§4B)
-- [ ] FIFO blocks at the head; PRIORITY moves on, with aging (+1 per 10 s, floor 1)
-- [ ] Run the pass on submit, finish, register and heartbeat, plus a 1 s tick
-- [ ] Free/used accounting for cores, RAM and GPU per worker
+- [x] Scheduling pass: order → match → choose → no-match (§4B)
+- [x] FIFO blocks at the head; PRIORITY moves on, with aging (+1 per 10 s, floor 1)
+- [x] Run the pass on submit, finish, register and heartbeat, plus a 1 s tick
+- [x] Free/used accounting for cores, RAM and GPU per worker
 
 **Pavan**
 - [x] Wall-clock deadline timer → SIGKILL, reason recorded (§5A)
@@ -115,8 +115,8 @@ Shared live checklist: https://claude.ai/artifact/YTUXgqjBWGgbi6ojHjM3e1 (tick b
 - [ ] Fix integration bugs; no new features today
 
 **Hitesh**
-- [ ] Submit 1025 jobs: QUEUE_FULL is reported, nothing vanishes
-- [ ] Show `status`/`nodes` never wait behind a scheduling pass
+- [x] Submit 1025 jobs: QUEUE_FULL is reported, nothing vanishes
+- [x] Show `status`/`nodes` never wait behind a scheduling pass
 
 **Pavan**
 - [ ] macOS build fixes; `proc_pidinfo` RSS check stubbed in
