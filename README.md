@@ -34,6 +34,7 @@ A fault-tolerant distributed compute cluster written in C over plain TCP and UDP
 │   ├── worker.h             # Worker configuration, stdin admin reader, job staging types
 │   ├── main.c               # Argument parsing, capacity clamping, discovery + fallback (§2B, §2C)
 │   ├── sysinfo.c            # Host core and physical RAM detection (Linux sysconf / macOS sysctl)
+│   ├── telemetry.c          # Live job RSS, CPU time, page faults (Linux /proc, macOS proc_pidinfo) (§5D)
 │   ├── admin.c              # Non-blocking stdin reader for local 'drain' command (§9)
 │   └── cache.c              # MSG_ASSIGN_JOB parser and /tmp/osn_job_<id> binary staging (§1, §5A)
 ├── src_client/

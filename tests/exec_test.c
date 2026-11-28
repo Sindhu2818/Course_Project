@@ -1,7 +1,8 @@
 /* Unit test for the worker job runner (src_worker/exec.c, §5A/§5B).
  *
  * Builds real MSG_ASSIGN_JOB payloads, stages them with cache.c, runs them with
- * exec_start_job() and checks exit status and output.log.
+ * exec_start_job() and checks exit status and output.log. Also samples a
+ * running job with telemetry.c (§5D).
  *
  *   make exec_test progs && ./exec_test          # as a normal user
  *   make exec_test progs && sudo ./exec_test     # also checks the privilege drop
@@ -17,6 +18,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 static int failures = 0;
@@ -39,8 +41,11 @@ static char *read_file(const char *path, size_t *len_out) {
     return buf;
 }
 
-/* Runs one job; returns the waitpid() status and fills log (malloc'd). */
-static int run_job(int id, const char *cmd, int path_cmd, int ram, int time_s, char **log) {
+/* Runs one job; returns the waitpid() status and fills log (malloc'd). With
+ * peak != NULL, samples the running job every 100 ms and keeps the largest
+ * figures seen (*nsamples counts the successful samples). */
+static int run_job_sampled(int id, const char *cmd, int path_cmd, int ram, int time_s, char **log,
+                           job_usage_t *peak, int *nsamples) {
     size_t bin_len = 0;
     char *bin = NULL;
     if (!path_cmd) {
@@ -66,7 +71,24 @@ static int run_job(int id, const char *cmd, int path_cmd, int ram, int time_s, c
     pid_t pid = exec_start_job(&spec);
     if (pid < 0) { perror("exec_start_job"); exit(2); }
     int st = 0;
-    while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+    if (peak) {
+        memset(peak, 0, sizeof *peak);
+        *nsamples = 0;
+        for (;;) {
+            pid_t r = waitpid(pid, &st, WNOHANG);
+            if (r == pid || (r < 0 && errno != EINTR)) break;
+            job_usage_t u;
+            if (telemetry_sample(pid, &u) == 0) {
+                (*nsamples)++;
+                if (u.rss_kb > peak->rss_kb) peak->rss_kb = u.rss_kb;
+                if (u.cpu_ms > peak->cpu_ms) peak->cpu_ms = u.cpu_ms;
+                if (u.faults > peak->faults) peak->faults = u.faults;
+            }
+            nanosleep(&(struct timespec){ 0, 100 * 1000000L }, NULL);
+        }
+    } else {
+        while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+    }
 
     char lp[PATH_MAX + 32];
     snprintf(lp, sizeof lp, "%s/%s", spec.job_dir, EXEC_OUTPUT_LOG);
@@ -78,6 +100,10 @@ static int run_job(int id, const char *cmd, int path_cmd, int ram, int time_s, c
     if (system(rm) != 0) fprintf(stderr, "cleanup of %s failed\n", spec.job_dir);
     free(m.payload);
     return st;
+}
+
+static int run_job(int id, const char *cmd, int path_cmd, int ram, int time_s, char **log) {
+    return run_job_sampled(id, cmd, path_cmd, ram, time_s, log, NULL, NULL);
 }
 
 static int exited(int st, int code) { return WIFEXITED(st) && WEXITSTATUS(st) == code; }
@@ -117,6 +143,22 @@ int main(void) {
     CHECK(!exited(st, 0), "RLIMIT_AS stops mem_leak at -ram 64 (status 0x%x)", st);
     free(log);
 #endif
+
+    /* §5D: a leaking job's RSS and page faults are visible while it runs (as
+     * nobody under sudo, read by the root worker). mem_leak stops itself at the
+     * -ram limit; 16 MB per 500 ms gives several samples. */
+    {
+        job_usage_t pk;
+        int ns;
+        st = run_job_sampled(base + 9, "tests/progs/mem_leak", 0, 128, 10, &log, &pk, &ns);
+        CHECK(ns >= 5, "telemetry sampled the running job %d times", ns);
+        CHECK(pk.rss_kb > 48 * 1024, "telemetry saw RSS climb to %ld MB", pk.rss_kb / 1024);
+        CHECK(pk.faults > 1000, "telemetry saw %ld page faults", pk.faults);
+        free(log);
+        st = run_job_sampled(base + 10, "tests/progs/infinite_loop", 0, 64, 1, &log, &pk, &ns);
+        CHECK(pk.cpu_ms >= 500, "telemetry saw %ld ms CPU time on a busy loop", pk.cpu_ms);
+        free(log);
+    }
 
     st = run_job(base + 6, "tests/progs/sleeper", 0, 256, 5, &log);
     CHECK(!WIFSIGNALED(st), "sleeper is not killed by the limits");

@@ -53,9 +53,9 @@ Shared live checklist: https://claude.ai/artifact/YTUXgqjBWGgbi6ojHjM3e1 (tick b
 - [x] Worker table struct (state, capacity, free resources, cpu%, missed heartbeats)
 
 **Pavan**
-- [ ] `src_worker/` skeleton: argv parsing, `-cores`/`-ram` clamping with warnings (sysconf; HW_MEMSIZE on Mac) (§2B)
-- [ ] Discovery with fallback message, using `common/discovery`
-- [ ] Non-blocking stdin reader stub for the `drain` command
+- [x] `src_worker/` skeleton: argv parsing, `-cores`/`-ram` clamping with warnings (sysconf; HW_MEMSIZE on Mac) (§2B)
+- [x] Discovery with fallback message, using `common/discovery`
+- [x] Non-blocking stdin reader stub for the `drain` command
 
 **Sindhu**
 - [x] `log_line()`: `[HH:MM:SS]` timestamps, `[SCHEDULER]` / `[WORKER id]` tags (§7)
@@ -136,9 +136,9 @@ Shared live checklist: https://claude.ai/artifact/YTUXgqjBWGgbi6ojHjM3e1 (tick b
 - [ ] Treat a dropped TCP connection as DEAD
 
 **Pavan**
-- [ ] Telemetry on Linux: `/proc/<pid>/stat` + `statm` (RSS, page faults, CPU time) (§5D)
+- [x] Telemetry on Linux: `/proc/<pid>/stat` + `statm` (RSS, page faults, CPU time) (§5D)
 - [ ] Telemetry on macOS: `proc_pidinfo` via `libproc.h`
-- [ ] Peak RAM for finished jobs; cpu% = `getloadavg` / cores × 100, capped
+- [x] Peak RAM for finished jobs; cpu% = `getloadavg` / cores × 100, capped
 
 **Sindhu**
 - [ ] Scheduler keeps a 64 KB ring buffer of output per job (§6)

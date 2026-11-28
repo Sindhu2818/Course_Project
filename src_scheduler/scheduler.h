@@ -91,6 +91,7 @@ typedef struct job {
     long         peak_rss_kb;
     long         cpu_ms;
     long         page_faults;
+    int          have_telemetry;      /* a heartbeat line or JOB_DONE has filled the above */
 
     struct logbuf *log;               /* §6 */
 } job_t;

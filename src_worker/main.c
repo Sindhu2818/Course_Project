@@ -197,8 +197,12 @@ static int connect_and_register(const char *ip, int port) {
     return fd;
 }
 
+/* "cpu=<pct> jobs=<n>" then one telemetry line per running job (§4C, §5D). */
 static void send_heartbeat(int fd) {
-    if (send_msgf(fd, MSG_HEARTBEAT, "cpu=%d jobs=%d", cpu_load_pct(), monitor_count()) < 0)
+    static char buf[64 + MONITOR_MAX_JOBS * 96];
+    int n = snprintf(buf, sizeof buf, "cpu=%d jobs=%d\n", cpu_load_pct(), monitor_count());
+    size_t len = (size_t)n + monitor_heartbeat_lines(buf + n, sizeof buf - (size_t)n);
+    if (send_msg(fd, MSG_HEARTBEAT, buf, (uint32_t)len) < 0)
         log_line(g_tag, "WARNING: heartbeat send failed.");
 }
 

@@ -210,6 +210,16 @@ static void on_status(conn_t *c, char *payload) {
     }
     if (j->attempts > 0)
         sb_printf(&b, "\n[Job %d] Attempts: %d / %d", j->id, j->attempts + 1, MAX_ATTEMPTS);
+    /* §5D: live figures while running, peak RAM once finished. */
+    if (j->state == JOB_RUNNING && j->have_telemetry) {
+        sb_printf(&b, "\n[Job %d] Current RAM: %ldMB / %dMB Limit", j->id, (j->rss_kb + 512) / 1024, j->ram_mb);
+        sb_printf(&b, "\n[Job %d] Page Faults: %ld", j->id, j->page_faults);
+        sb_printf(&b, "\n[Job %d] CPU Time: %.1fs", j->id, j->cpu_ms / 1000.0);
+    } else if (j->state != JOB_RUNNING && j->have_telemetry) {
+        sb_printf(&b, "\n[Job %d] Peak RAM: %ldMB / %dMB Limit", j->id, (j->peak_rss_kb + 512) / 1024, j->ram_mb);
+        sb_printf(&b, "\n[Job %d] Page Faults: %ld", j->id, j->page_faults);
+        sb_printf(&b, "\n[Job %d] CPU Time: %.1fs", j->id, j->cpu_ms / 1000.0);
+    }
     if (j->state == JOB_COMPLETED) {
         sb_printf(&b, "\n[Job %d] Exit Code: %d", j->id, j->exit_code);
     } else if (j->state == JOB_FAILED || j->state == JOB_FAILED_PERMANENT) {
@@ -315,7 +325,7 @@ static void on_submit(conn_t *c, char *payload) {
 
 /* ------------------------------------------------------------- worker messages */
 
-/* "cpu=12 jobs=1\njob=<id> rss_kb=..." : only the load line is used so far. */
+/* "cpu=12 jobs=1\njob=<id> rss_kb=<n> cpu_ms=<n> faults=<n>\n..." (§4C, §5D) */
 static void on_heartbeat(conn_t *c, char *payload) {
     worker_t *w = worker_find(c->worker_id);
     if (!w) return;
@@ -324,6 +334,23 @@ static void on_heartbeat(conn_t *c, char *payload) {
     int cpu, njobs;
     if (sscanf(payload, "cpu=%d jobs=%d", &cpu, &njobs) == 2) {
         w->cpu_pct = cpu < 0 ? 0 : cpu > 100 ? 100 : cpu;
+    }
+    /* §5D: live telemetry, one line per running job. Only lines for jobs that
+     * really are RUNNING on this worker count, so a stale line can't overwrite
+     * a finished job's figures. */
+    for (char *line = strchr(payload, '\n'); line; line = strchr(line, '\n')) {
+        line++;
+        int id;
+        long rss_kb, cpu_ms, faults;
+        if (sscanf(line, "job=%d rss_kb=%ld cpu_ms=%ld faults=%ld", &id, &rss_kb, &cpu_ms, &faults) != 4)
+            continue;
+        job_t *j = job_find(id);
+        if (!j || j->state != JOB_RUNNING || j->worker_id != w->id) continue;
+        j->rss_kb = rss_kb;
+        if (rss_kb > j->peak_rss_kb) j->peak_rss_kb = rss_kb;
+        j->cpu_ms = cpu_ms;
+        j->page_faults = faults;
+        j->have_telemetry = 1;
     }
     /* TODO(Hitesh, §4C): SUSPECTED -> ALIVE on a heartbeat; per-job telemetry (§5D). */
     g_pass_wanted = 1;                      /* §4A: a heartbeat arrived */
@@ -397,6 +424,7 @@ static void on_job_done(conn_t *c, char *payload) {
     if (peak_rss_kb > 0) j->rss_kb = peak_rss_kb;
     if (cpu_ms >= 0) j->cpu_ms = cpu_ms;
     if (faults >= 0) j->page_faults = faults;
+    j->have_telemetry = 1;
 
     job_state_t prev = j->state;
     if (done_state == JOB_COMPLETED) {

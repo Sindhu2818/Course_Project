@@ -8,6 +8,9 @@
  *  - Every MONITOR_TAIL_MS, new bytes in output.log go to the scheduler as
  *    JOB_OUTPUT. When a job ends, the rest of the file is sent, then JOB_DONE,
  *    then /tmp/osn_job_<id> is removed.
+ *  - On the same 500 ms tick each job's RSS, CPU time and page faults are
+ *    sampled (telemetry.c) for the heartbeat, and the peak RSS is kept for the
+ *    final report (§5D).
  */
 #define _XOPEN_SOURCE 700
 #define _DEFAULT_SOURCE
@@ -39,6 +42,11 @@ typedef struct {
     off_t     sent;                     /* bytes of output.log already sent */
     char      job_dir[PATH_MAX];
     char      reason[128];              /* worker-known reason; overrides the signal (§5E) */
+    int       ram_mb;                   /* -ram limit, for the macOS RSS check */
+    int       have_usage;               /* usage holds at least one sample */
+    job_usage_t usage;                  /* latest telemetry sample (§5D) */
+    long      peak_rss_kb;              /* highest RSS seen while sampling */
+    int       rss_warned;               /* macOS: over-limit already logged */
 } mjob_t;
 
 static mjob_t g_mjobs[MONITOR_MAX_JOBS];
@@ -95,6 +103,7 @@ int monitor_add(const worker_job_spec_t *spec, pid_t pid) {
         j->id = spec->id;
         j->pid = pid;
         j->time_limit_s = spec->time_limit_s;
+        j->ram_mb = spec->ram_mb;
         j->deadline_ms = monitor_now_ms() + (long long)spec->time_limit_s * 1000;
         snprintf(j->job_dir, sizeof j->job_dir, "%s", spec->job_dir);
         g_count++;
@@ -155,6 +164,7 @@ static void finish_job(int fd, mjob_t *j, int status, const struct rusage *ru, c
 #ifdef __APPLE__
     peak_kb /= 1024;                    /* macOS reports bytes, Linux KB */
 #endif
+    if (j->peak_rss_kb > peak_kb) peak_kb = j->peak_rss_kb;   /* §5D: peak RAM of a finished job */
     long cpu_ms = (long)(ru->ru_utime.tv_sec + ru->ru_stime.tv_sec) * 1000 +
                   (long)(ru->ru_utime.tv_usec + ru->ru_stime.tv_usec) / 1000;
     long faults = ru->ru_minflt + ru->ru_majflt;
@@ -192,6 +202,43 @@ void monitor_reap(int sched_fd, const char *tag) {
     }
 }
 
+/* Take a telemetry sample of every running job (§5D). */
+static void sample_all(const char *tag) {
+    for (int i = 0; i < MONITOR_MAX_JOBS; i++) {
+        mjob_t *j = &g_mjobs[i];
+        if (!j->used) continue;
+        job_usage_t u;
+        if (telemetry_sample(j->pid, &u) < 0) continue;    /* exiting; the reaper takes over */
+        j->usage = u;
+        j->have_usage = 1;
+        if (u.rss_kb > j->peak_rss_kb) j->peak_rss_kb = u.rss_kb;
+#ifdef __APPLE__
+        /* macOS ignores RLIMIT_AS, so -ram has to be checked against RSS (§5A).
+         * TODO(Pavan, Day 6): SIGKILL the job here with a memory-limit reason. */
+        if (!j->rss_warned && j->ram_mb > 0 && u.rss_kb > (long)j->ram_mb * 1024) {
+            j->rss_warned = 1;
+            log_line(tag, "WARNING: Job %d RSS %ldMB is over its %dMB limit.",
+                     j->id, u.rss_kb / 1024, j->ram_mb);
+        }
+#else
+        (void)tag;
+#endif
+    }
+}
+
+size_t monitor_heartbeat_lines(char *buf, size_t cap) {
+    size_t len = 0;
+    for (int i = 0; i < MONITOR_MAX_JOBS && len < cap; i++) {
+        mjob_t *j = &g_mjobs[i];
+        if (!j->used || !j->have_usage) continue;
+        int n = snprintf(buf + len, cap - len, "job=%d rss_kb=%ld cpu_ms=%ld faults=%ld\n",
+                         j->id, j->usage.rss_kb, j->usage.cpu_ms, j->usage.faults);
+        if (n < 0 || (size_t)n >= cap - len) break;         /* out of room: drop the rest */
+        len += (size_t)n;
+    }
+    return len;
+}
+
 void monitor_tick(int sched_fd, const char *tag) {
     long long now = monitor_now_ms();
     for (int i = 0; i < MONITOR_MAX_JOBS; i++) {
@@ -202,6 +249,7 @@ void monitor_tick(int sched_fd, const char *tag) {
         if (kill(-j->pid, SIGKILL) < 0) kill(j->pid, SIGKILL);
     }
     if (now >= g_next_tail_ms) {
+        sample_all(tag);
         for (int i = 0; i < MONITOR_MAX_JOBS; i++)
             if (g_mjobs[i].used && sched_fd >= 0) send_new_output(sched_fd, &g_mjobs[i], tag);
         g_next_tail_ms = now + MONITOR_TAIL_MS;

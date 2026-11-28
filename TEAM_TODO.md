@@ -15,7 +15,7 @@ _Last updated: 23 Nov 2026 (Sindhu)_
 
 ## Pavan
 
-- [ ] **Tick your Day 1 boxes in PLAN.md.** The worker skeleton, clamping, discovery fallback and stdin reader are all done and pushed.
+- [x] **Tick your Day 1 boxes in PLAN.md.** The worker skeleton, clamping, discovery fallback and stdin reader are all done and pushed.
 - [ ] **Worker → scheduler registration format** (the scheduler side is live now):
   - send `MSG_REGISTER_WORKER` with payload `cores=<n> ram=<MB> gpu=<n>`
   - you get `MSG_REGISTER_OK` with payload `<worker_id>` (1001, 1002, ...), or `MSG_ERROR` + close if a value is bad

@@ -84,9 +84,18 @@ int   exec_is_root(void);
 /* Forks the job. Returns the child pid (the job's process group id too), or -1. */
 pid_t exec_start_job(const worker_job_spec_t *spec);
 
+/* telemetry.c: live usage of a running process (§5D). Linux /proc, macOS proc_pidinfo. */
+typedef struct {
+    long rss_kb;                        /* resident memory now */
+    long cpu_ms;                        /* user + system CPU time so far */
+    long faults;                        /* minor + major page faults so far */
+} job_usage_t;
+
+int telemetry_sample(pid_t pid, job_usage_t *out);   /* 0 = ok, -1 = process gone or unreadable */
+
 /* monitor.c: running jobs, wall-clock deadlines, SIGCHLD reaping, output tail, JOB_DONE (§5A, §5B) */
 #define MONITOR_MAX_JOBS 256
-#define MONITOR_TAIL_MS  500            /* send new output.log bytes this often (§5B) */
+#define MONITOR_TAIL_MS  500            /* send new output.log bytes this often (§5B); also the telemetry sample period (§5D) */
 
 int       monitor_init(void);           /* SIGCHLD self-pipe; -1 on failure */
 int       monitor_fd(void);             /* poll() this for POLLIN, then call monitor_reap() */
@@ -98,5 +107,8 @@ void      monitor_tick(int sched_fd, const char *tag);   /* deadlines + output t
 long long monitor_next_wake_ms(void);   /* earliest deadline or tail time */
 long long monitor_now_ms(void);         /* CLOCK_MONOTONIC in ms */
 void      monitor_kill_all(const char *tag);
+/* Append one "job=<id> rss_kb=<n> cpu_ms=<n> faults=<n>\n" line per running job
+ * (latest sample) to buf for the heartbeat (§4C, §5D). Returns bytes written. */
+size_t    monitor_heartbeat_lines(char *buf, size_t cap);
 
 #endif
