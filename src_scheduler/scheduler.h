@@ -57,6 +57,7 @@ typedef struct job {
     int          worker_id;           /* 0 = not assigned */
     int          attempts;            /* worker-death retries used (§4C) */
     int          exclude_worker;      /* skip this worker if another qualifies (§14), 0 = none */
+    int          nomatch_logged;      /* "waiting: no worker" already logged since it last changed */
 
     /* outcome (§5E) */
     int          exit_code;
@@ -210,6 +211,9 @@ void notify_job_failed(const job_t *j);
 /* loop.c */
 extern int g_pass_wanted;                       /* set when something happened that may start jobs */
 int  sched_run(void);                           /* returns exit status */
+
+/* pass.c: one scheduling pass, order -> match -> choose -> no-match (§4B) */
+void schedule_pass(void);
 
 /* cache.c: binary reading, PATH command detection and MSG_ASSIGN_JOB transfer (§1, §13) */
 int  sched_is_bare_cmd(const char *cmd);

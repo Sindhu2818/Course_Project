@@ -384,8 +384,6 @@ static void on_job_done(conn_t *c, char *payload) {
 
     if (j->state == JOB_RUNNING && j->worker_id == c->worker_id) {
         if (w) worker_release(w, j);
-    } else if (j->state == JOB_QUEUED && j->worker_id == 0) {
-        j->worker_id = c->worker_id;
     } else {
         log_line(TAG, "Ignoring stale JOB_DONE for Job %d from Worker %d (state %s, assigned %d)",
                  j->id, c->worker_id, job_state_name(j->state), j->worker_id);

@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Protocol-level checks for the scheduler's Day 2 event loop and handlers.
+"""Protocol-level checks for the scheduler's event loop and handlers (Day 2).
+
+Jobs that fit a worker start right away (the Day 3 scheduling pass), so the
+fake worker here receives ASSIGN_JOB and owners get RUNNING events.
 
 Starts ./scheduler on a spare port, talks raw frames to it as clients and
 workers, and checks every reply. Run from the repo root after `make`:
@@ -104,10 +107,22 @@ def run():
     hello = os.path.abspath("tests/progs/hello")
     r = c.ask("SUBMIT", "cores=2 ram=1024 time=10 prio=1 gpu=0\n" + hello)
     check(r == ("SUBMIT_OK", "1"), "submit returns job id 1")
+    check(c.recv() == ("EVENT", "Job 1 RUNNING on Worker 1001."), "job 1 starts on the only ALIVE worker")
+    t, body = w.recv()
+    check(t == "ASSIGN_JOB" and body.startswith("id=1 cores=2 ram=1024 gpu=0 time=10 path_cmd=0"),
+          "worker 1001 receives ASSIGN_JOB for job 1 with the binary")
     check(c.ask("SUBMIT", "cores=1 ram=100 time=5 prio=2\nls") == ("SUBMIT_OK", "2"), "bare PATH command accepted, gpu optional")
+    check(c.recv() == ("EVENT", "Job 2 RUNNING on Worker 1001."), "job 2 starts on worker 1001 too")
+    t, body = w.recv()
+    check(t == "ASSIGN_JOB" and "path_cmd=1" in body and body.rstrip().endswith("cmd=ls"),
+          "worker 1001 receives ASSIGN_JOB for job 2 by name")
     r = c.ask("STATUS_REQ", "1")
-    check(r[0] == "STATUS_RESP" and "Status: QUEUED" in r[1] and "User: lordz" in r[1]
-          and "Assigned to: None" in r[1], "status shows QUEUED, user, unassigned")
+    check(r[0] == "STATUS_RESP" and "Status: RUNNING" in r[1] and "User: lordz" in r[1]
+          and "Assigned to: Worker 1001" in r[1], "status shows RUNNING, user, assigned worker")
+    r = c.ask("NODES_REQ")
+    row = [l for l in r[1].splitlines() if l.startswith("1001")]
+    check(row and "1 / 4" in row[0] and "924 / 2048" in row[0] and row[0].split()[-1] == "2",
+          "nodes shows 1001 with 3 cores and 1124MB in use by 2 jobs")
     check(c.ask("STATUS_REQ", "99")[0] == "ERROR", "status of unknown job is an error")
     for payload, what in [("cores=1 ram=1 time=1 prio=4\nls", "prio 4"),
                           ("cores=0 ram=1 time=1 prio=1\nls", "0 cores"),
@@ -132,19 +147,6 @@ def run():
     got = [burst.recv()[0] for _ in range(100)]
     check(got.count("NODES_RESP") == 50 and got.count("STATUS_RESP") == 50, "100 pipelined requests, 100 replies in order")
 
-    print("bounded queue")
-    q = client("filler")
-    queued = 2
-    batch = frame("SUBMIT", "cores=1 ram=1 time=1 prio=3\nls")
-    q.s.sendall(batch * (1024 - queued))
-    oks = sum(q.recv()[0] == "SUBMIT_OK" for _ in range(1024 - queued))
-    check(oks == 1024 - queued, "accepted up to 1024 queued jobs")
-    r = q.ask("SUBMIT", "cores=1 ram=1 time=1 prio=3\nls")
-    check(r == ("SUBMIT_REJECT", "QUEUE_FULL"), "job 1025 gets QUEUE_FULL")
-    t0 = time.time(); r = c.ask("STATUS_REQ", "1024"); dt = time.time() - t0
-    check(r[0] == "STATUS_RESP" and dt < 0.5, "status still instant with a full queue")
-    check(c.ask("STATUS_REQ", "1025")[0] == "ERROR", "rejected job was not created")
-
     print("events / job done / status")
     w.send("JOB_DONE", "id=1 state=COMPLETED exit=0 sig=0 peak_rss_kb=400 cpu_ms=10 faults=3\n")
     ev = c.recv()
@@ -167,13 +169,43 @@ def run():
     # Non-owner (kg1) must not have received lordz's events; a NODES_REQ gets NODES_RESP right back
     check(kg1.ask("NODES_REQ")[0] == "NODES_RESP", "non-owner did not receive another user's events")
     # Submit a job as kg and verify both kg sessions get the event while lordz does not
-    check(kg1.ask("SUBMIT", "cores=1 ram=100 time=5 prio=1\nls") == ("SUBMIT_OK", "1025"),
-          "queue has room again after jobs finish")
-    w.send("JOB_DONE", "id=1025 state=COMPLETED exit=0 sig=0\n")
-    check(kg1.recv() == ("EVENT", "Job 1025 COMPLETED successfully.")
-          and kg2.recv() == ("EVENT", "Job 1025 COMPLETED successfully."),
+    check(kg1.ask("SUBMIT", "cores=1 ram=100 time=5 prio=1\nls") == ("SUBMIT_OK", "3"), "kg submits job 3")
+    check(kg1.recv() == ("EVENT", "Job 3 RUNNING on Worker 1001.")
+          and kg2.recv() == ("EVENT", "Job 3 RUNNING on Worker 1001."),
+          "both kg sessions get the RUNNING event")
+    check(w.recv()[0] == "ASSIGN_JOB", "worker 1001 receives job 3")
+    w.send("JOB_DONE", "id=3 state=COMPLETED exit=0 sig=0\n")
+    check(kg1.recv() == ("EVENT", "Job 3 COMPLETED successfully.")
+          and kg2.recv() == ("EVENT", "Job 3 COMPLETED successfully."),
           "every session logged in as owner receives the event")
     check(c.ask("NODES_REQ")[0] == "NODES_RESP", "other user (lordz) did not receive kg's event")
+    r = c.ask("NODES_REQ")
+    row = [l for l in r[1].splitlines() if l.startswith("1001")]
+    check(row and "4 / 4" in row[0] and "2048 / 2048" in row[0] and row[0].split()[-1] == "0",
+          "finished jobs hand their cores and RAM back to worker 1001")
+
+    print("bounded queue")
+    # 64-core jobs fit no worker, so they all stay QUEUED and fill the queue.
+    q = client("filler")
+    first = 4
+    batch = frame("SUBMIT", "cores=64 ram=1 time=1 prio=3\nls")
+    q.s.sendall(batch * 1024)
+    ids = [q.recv() for _ in range(1024)]
+    check(all(t == "SUBMIT_OK" for t, _ in ids) and [int(b) for _, b in ids] == list(range(first, first + 1024)),
+          "accepted 1024 queued jobs (ids %d..%d)" % (first, first + 1023))
+    r = q.ask("SUBMIT", "cores=1 ram=1 time=1 prio=3\nls")
+    check(r == ("SUBMIT_REJECT", "QUEUE_FULL"), "job 1025 gets QUEUE_FULL")
+    t0 = time.time(); r = c.ask("STATUS_REQ", str(first + 1023)); dt = time.time() - t0
+    check(r[0] == "STATUS_RESP" and dt < 0.5, "status still instant with a full queue")
+    check(c.ask("STATUS_REQ", str(first + 1024))[0] == "ERROR", "rejected job was not created")
+    q.s.sendall(b"".join(frame("STATUS_REQ", str(i)) for i in range(first, first + 1024)))
+    st = [q.recv() for _ in range(1024)]
+    check(all(t == "STATUS_RESP" and "Status: QUEUED" in b for t, b in st),
+          "nothing vanished: all 1024 accepted jobs are still QUEUED")
+    w.send("JOB_DONE", "id=%d state=COMPLETED exit=0 sig=0\n" % first)
+    time.sleep(0.2)
+    check("Status: QUEUED" in c.ask("STATUS_REQ", str(first))[1],
+          "JOB_DONE for a job never assigned to that worker is ignored")
 
 if __name__ == "__main__":
     main()

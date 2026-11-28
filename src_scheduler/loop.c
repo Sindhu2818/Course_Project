@@ -74,12 +74,6 @@ static void accept_all(void) {
     }
 }
 
-/* One scheduling pass: order -> match -> choose -> no-match (§4B). */
-static void schedule_pass(void) {
-    g_pass_wanted = 0;
-    /* TODO(Hitesh, Day 3): §4B pass. */
-}
-
 int sched_run(void) {
     if (setup_signals() < 0) {
         log_line("SCHEDULER", "Cannot create signal pipe: %s", strerror(errno));
