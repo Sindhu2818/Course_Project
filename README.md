@@ -28,6 +28,7 @@ A fault-tolerant distributed compute cluster written in C over plain TCP and UDP
 │   ├── handlers.c           # Login, worker registration, nodes, status, submit, JOB_DONE, events
 │   ├── jobs.c               # Job table, effective priority aging, state/decision logging (§4B, §7)
 │   ├── workers.c            # Worker table, resource accounting, worker state logging (§2B, §7)
+│   ├── pass.c               # Scheduling pass: order, match, choose, no-match (§4B, §4D)
 │   └── cache.c              # Binary loader, PATH command resolution, MSG_ASSIGN_JOB packer (§1, §13)
 ├── src_worker/
 │   ├── worker.h             # Worker configuration, stdin admin reader, job staging types
@@ -44,6 +45,7 @@ A fault-tolerant distributed compute cluster written in C over plain TCP and UDP
 └── tests/
     ├── m1_check.sh          # End-to-end Milestone 1 verification script
     ├── sched_day2.py        # Protocol-level test suite for scheduler handlers, events, and queue cap
+    ├── sched_day3.py        # Scheduling pass: FIFO/PRIORITY order, aging, choose, full-queue latency
     ├── drive_client.py      # Automated client driver (login validation, same-name sessions, logs)
     ├── fake_scheduler.c     # Standalone mock scheduler for isolated client unit testing
     └── progs/               # Test job programs (hello, infinite_loop, sleeper, mem_leak, segfault,
@@ -202,6 +204,7 @@ bash tests/m1_check.sh
 
 # Protocol-level scheduler test (login, nodes, submit, PATH validation, 1024 queue cap, events)
 python3 tests/sched_day2.py
+python3 tests/sched_day3.py   # ~30 s (aging waits 20 s)
 
 # Client interactive test against mock scheduler (username validation, same-name sessions, logs -f)
 python3 tests/drive_client.py --unit
