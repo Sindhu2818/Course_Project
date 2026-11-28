@@ -42,5 +42,6 @@ tests/exec_test.o: tests/exec_test.c $(HDRS)
 
 clean:
 	rm -f */*.o scheduler client fake_scheduler worker exec_test $(PROGS)
+	rm -rf tests/progs/*.dSYM *.dSYM   # macOS: -g on a one-step compile+link
 
 .PHONY: all progs clean

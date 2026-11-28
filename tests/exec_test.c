@@ -7,6 +7,12 @@
  *   make exec_test progs && ./exec_test          # as a normal user
  *   make exec_test progs && sudo ./exec_test     # also checks the privilege drop
  *
+ * Linux without sudo: a user namespace gives the same root -> nobody check
+ * (needs a /etc/subuid entry; maps nobody to your first subordinate uid/gid):
+ *   S=$(awk -F: -v u=$USER '$1==u{print $2}' /etc/subuid)
+ *   SUDO_USER=$USER unshare --map-users=0:$(id -u):1 --map-users=65534:$S:1 \
+ *       --map-groups=0:$(id -g):1 --map-groups=65534:$S:1 --setuid 0 --setgid 0 ./exec_test
+ *
  * Run from the repo root (it reads the programs in tests/progs).
  */
 #include "worker.h"
@@ -41,9 +47,16 @@ static char *read_file(const char *path, size_t *len_out) {
     return buf;
 }
 
-/* Runs one job; returns the waitpid() status and fills log (malloc'd). With
- * peak != NULL, samples the running job every 100 ms and keeps the largest
- * figures seen (*nsamples counts the successful samples). */
+static long long now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+/* Runs one job; returns the waitpid() status and fills log (malloc'd). The job
+ * is SIGKILLed after time_s seconds of wall-clock time. With peak != NULL,
+ * samples the running job every 100 ms and keeps the largest figures seen
+ * (*nsamples counts the successful samples). */
 static int run_job_sampled(int id, const char *cmd, int path_cmd, int ram, int time_s, char **log,
                            job_usage_t *peak, int *nsamples) {
     size_t bin_len = 0;
@@ -71,23 +84,22 @@ static int run_job_sampled(int id, const char *cmd, int path_cmd, int ram, int t
     pid_t pid = exec_start_job(&spec);
     if (pid < 0) { perror("exec_start_job"); exit(2); }
     int st = 0;
-    if (peak) {
-        memset(peak, 0, sizeof *peak);
-        *nsamples = 0;
-        for (;;) {
-            pid_t r = waitpid(pid, &st, WNOHANG);
-            if (r == pid || (r < 0 && errno != EINTR)) break;
-            job_usage_t u;
-            if (telemetry_sample(pid, &u) == 0) {
-                (*nsamples)++;
-                if (u.rss_kb > peak->rss_kb) peak->rss_kb = u.rss_kb;
-                if (u.cpu_ms > peak->cpu_ms) peak->cpu_ms = u.cpu_ms;
-                if (u.faults > peak->faults) peak->faults = u.faults;
-            }
-            nanosleep(&(struct timespec){ 0, 100 * 1000000L }, NULL);
+    if (peak) { memset(peak, 0, sizeof *peak); *nsamples = 0; }
+    /* Wall-clock deadline, as in monitor.c: macOS ignores RLIMIT_AS, so
+     * without it mem_leak would grow until the machine runs out of memory. */
+    long long deadline = now_ms() + (long long)time_s * 1000;
+    for (;;) {
+        pid_t r = waitpid(pid, &st, WNOHANG);
+        if (r == pid || (r < 0 && errno != EINTR)) break;
+        if (now_ms() >= deadline && kill(-pid, SIGKILL) < 0) kill(pid, SIGKILL);
+        job_usage_t u;
+        if (peak && telemetry_sample(pid, &u) == 0) {
+            (*nsamples)++;
+            if (u.rss_kb > peak->rss_kb) peak->rss_kb = u.rss_kb;
+            if (u.cpu_ms > peak->cpu_ms) peak->cpu_ms = u.cpu_ms;
+            if (u.faults > peak->faults) peak->faults = u.faults;
         }
-    } else {
-        while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+        nanosleep(&(struct timespec){ 0, 100 * 1000000L }, NULL);
     }
 
     char lp[PATH_MAX + 32];
@@ -166,12 +178,13 @@ int main(void) {
 
     if (root) {
         struct passwd *pw = getpwnam(EXEC_JOB_USER);
-        char want[32];
-        snprintf(want, sizeof want, "%d", (int)pw->pw_uid);
+        /* macOS nobody is uid -2; its id(1) prints that as 4294967294. */
+        char want[32], want_s[32];
+        snprintf(want, sizeof want, "uid=%u(", (unsigned)pw->pw_uid);
+        snprintf(want_s, sizeof want_s, "uid=%d(", (int)pw->pw_uid);
         st = run_job(base + 7, "id", 1, 256, 5, &log);
-        char *uid = strstr(log, "uid=");
-        CHECK(uid && !strncmp(uid + 4, want, strlen(want)), "job runs as %s (uid %s): %.40s",
-              EXEC_JOB_USER, want, log);
+        CHECK(strstr(log, want) || strstr(log, want_s), "job runs as %s (uid %u): %.40s",
+              EXEC_JOB_USER, (unsigned)pw->pw_uid, log);
         free(log);
 
         st = run_job(base + 8, "tests/progs/writes_home", 0, 256, 5, &log);
