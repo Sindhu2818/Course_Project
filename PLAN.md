@@ -119,8 +119,8 @@ Shared live checklist: https://claude.ai/artifact/YTUXgqjBWGgbi6ojHjM3e1 (tick b
 - [x] Show `status`/`nodes` never wait behind a scheduling pass
 
 **Pavan**
-- [ ] macOS build fixes; `proc_pidinfo` RSS check stubbed in
-- [ ] `writes_home` gets "Permission denied" under sudo
+- [x] macOS build fixes; `proc_pidinfo` RSS check stubbed in
+- [x] `writes_home` gets "Permission denied" under sudo
 
 **Sindhu**
 - [x] `tests/m1_check.sh` covering the spec's example sessions

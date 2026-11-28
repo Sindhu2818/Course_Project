@@ -21,6 +21,7 @@ _Last updated: 23 Nov 2026 (Sindhu)_
   - you get `MSG_REGISTER_OK` with payload `<worker_id>` (1001, 1002, ...), or `MSG_ERROR` + close if a value is bad
   - then send `MSG_HEARTBEAT` every 2 s: `cpu=<0-100> jobs=<n>` on the first line (per-job telemetry lines later)
 - [ ] **Worker sockets:** the scheduler sends frames whenever it likes (ASSIGN_JOB, later CANCEL_JOB/MIGRATE), so read the scheduler socket inside the `poll()` loop, not with a blocking `recv_msg()` somewhere else.
+- [ ] **Run `exec_test` on your Mac** (Day 4 portability fixes were checked by reading the code only): `make clean && make all exec_test && ./exec_test && sudo ./exec_test`. The `sudo` run should end with "writes_home gets Permission denied". Also run a worker under sudo and watch for the "RSS ... is over its ...MB limit" warning on `mem_leak`.
 - [ ] **Optional:** Ctrl+C during the first ~6 s of discovery kills the worker at once (your `1c33486` change). That's fine for now. Revisit when §9 makes Ctrl+C mean "drain".
 
 ## Sindhu
