@@ -150,9 +150,9 @@ Shared live checklist: https://claude.ai/artifact/YTUXgqjBWGgbi6ojHjM3e1 (tick b
 ## Day 6 · Thu 26 Nov · M2: Fault tolerance, diagnosis, cancel, drain
 
 **Hitesh**
-- [ ] Rescue: RUNNING → LOST → QUEUED; retry limit 3 as a constant (§4C)
-- [ ] FAILED_PERMANENT plus event; re-queued jobs bypass the queue cap
-- [ ] Load-aware choose (lower cpu%, then fewer jobs) with the "chosen over" log (§4D)
+- [x] Rescue: RUNNING → LOST → QUEUED; retry limit 3 as a constant (§4C)
+- [x] FAILED_PERMANENT plus event; re-queued jobs bypass the queue cap
+- [x] Load-aware choose (lower cpu%, then fewer jobs) with the "chosen over" log (§4D)
 
 **Pavan**
 - [ ] Crash diagnosis: WIFEXITED/WIFSIGNALED, signal names, 127 = command not found (§5E)

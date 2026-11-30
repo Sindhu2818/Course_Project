@@ -513,7 +513,7 @@ void handle_close(conn_t *c) {
         worker_t *w = worker_find(c->worker_id);
         if (w && w->state != WORKER_DEAD) {
             worker_set_state(w, WORKER_DEAD, "connection lost");
-            /* TODO(Hitesh, §4C): move its RUNNING jobs RUNNING -> LOST -> QUEUED. */
+            worker_rescue_jobs(w);
         }
         if (w) w->conn = -1;
     }

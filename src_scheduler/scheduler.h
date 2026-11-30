@@ -161,6 +161,7 @@ void      worker_allocate(worker_t *w, const job_t *j);
 void      worker_release(worker_t *w, const job_t *j);
 void      worker_set_state(worker_t *w, worker_state_t s, const char *reason);
 void      workers_check_heartbeats(long now); /* §4C: count misses, ALIVE -> SUSPECTED -> DEAD */
+void      worker_rescue_jobs(worker_t *w);    /* §4C: RUNNING -> LOST -> QUEUED or FAILED_PERMANENT */
 void      workers_free_all(void);
 
 /* conn.c: every open TCP connection, with a non-blocking frame reader and a

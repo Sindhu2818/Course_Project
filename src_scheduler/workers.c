@@ -89,6 +89,41 @@ void worker_set_state(worker_t *w, worker_state_t s, const char *reason) {
     }
 }
 
+/* §4C: a worker is DEAD, so every job RUNNING on it is LOST. Each loss costs an
+ * attempt: below MAX_ATTEMPTS the job goes back to QUEUED (it keeps its place
+ * in FIFO order and its priority, and re-queueing bypasses MAX_QUEUED_JOBS
+ * because only submit checks the cap); at MAX_ATTEMPTS it is FAILED_PERMANENT. */
+void worker_rescue_jobs(worker_t *w) {
+    for (int id = FIRST_JOB_ID; id < FIRST_JOB_ID + jobs_count(); id++) {
+        job_t *j = job_find(id);
+        if (!j || j->state != JOB_RUNNING || j->worker_id != w->id) continue;
+
+        j->attempts++;
+        job_set_state(j, JOB_LOST);
+        log_job_state_change(j, JOB_RUNNING, JOB_LOST, "Worker died");
+        j->worker_id = 0;
+        j->rss_kb = 0;
+        j->have_telemetry = 0;
+        j->nomatch_logged = 0;
+        worker_release(w, j);
+
+        if (j->attempts >= MAX_ATTEMPTS) {
+            snprintf(j->reason, sizeof j->reason, "Worker %d died; retry limit of %d attempts reached",
+                     w->id, MAX_ATTEMPTS);
+            j->end_ms = now_ms();
+            job_set_state(j, JOB_FAILED_PERMANENT);
+            log_job_state_change(j, JOB_LOST, JOB_FAILED_PERMANENT, j->reason);
+            notify_owner(j, "Job %d FAILED_PERMANENT. Reason: %s.", j->id, j->reason);
+        } else {
+            job_set_state(j, JOB_QUEUED);
+            log_job_state_change(j, JOB_LOST, JOB_QUEUED, "re-queued");
+            notify_owner(j, "Job %d LOST (Worker %d is DEAD), re-queued (attempt %d of %d used).",
+                         j->id, w->id, j->attempts, MAX_ATTEMPTS);
+        }
+    }
+    g_pass_wanted = 1;
+}
+
 /* §4C: run once per scheduling tick. A miss is one full heartbeat period (plus
  * a little grace) without a heartbeat. 1 miss -> SUSPECTED, 3 -> DEAD, and a DEAD
  * worker's connection is closed so a late heartbeat can't revive it; it must
@@ -104,7 +139,7 @@ void workers_check_heartbeats(long now) {
             char why[64];
             snprintf(why, sizeof why, "%d heartbeats missed", w->missed_hb);
             worker_set_state(w, WORKER_DEAD, why);
-            /* TODO(Hitesh, Day 6, §4C): rescue its RUNNING jobs here. */
+            worker_rescue_jobs(w);
             conn_t *c = conn_find(w->conn);
             if (c) c->dead = 1;
         } else if (w->missed_hb >= SUSPECT_AFTER_MISSES && w->state == WORKER_ALIVE) {
