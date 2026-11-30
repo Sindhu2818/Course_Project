@@ -137,7 +137,7 @@ Shared live checklist: https://claude.ai/artifact/YTUXgqjBWGgbi6ojHjM3e1 (tick b
 
 **Pavan**
 - [x] Telemetry on Linux: `/proc/<pid>/stat` + `statm` (RSS, page faults, CPU time) (§5D)
-- [ ] Telemetry on macOS: `proc_pidinfo` via `libproc.h`
+- [x] Telemetry on macOS: `proc_pidinfo` via `libproc.h`
 - [x] Peak RAM for finished jobs; cpu% = `getloadavg` / cores × 100, capped
 
 **Sindhu**
