@@ -10,7 +10,6 @@
  */
 #include "scheduler.h"
 #include "log.h"
-#include <ctype.h>
 #include <errno.h>
 #include <limits.h>
 #include <stdarg.h>
@@ -23,16 +22,6 @@
 #define TAG "SCHEDULER"
 
 /* ------------------------------------------------------------------ helpers */
-
-/* §3: 1 to 31 characters from letters, digits, '_', '-' and '.'. */
-static int valid_username(const char *s, uint32_t len) {
-    if (len < 1 || len > MAX_USERNAME_LEN || strlen(s) != len) return 0;
-    for (uint32_t i = 0; i < len; i++) {
-        unsigned char ch = (unsigned char)s[i];
-        if (!isalnum(ch) && ch != '_' && ch != '-' && ch != '.') return 0;
-    }
-    return 1;
-}
 
 /* Whole string must be a base-10 integer in [lo, hi]. */
 static int parse_int(const char *s, long lo, long hi, int *out) {
@@ -125,7 +114,7 @@ void notify_job_failed(const job_t *j) {
 
 static void on_hello(conn_t *c, char *payload, uint32_t len) {
     if (c->kind == CONN_WORKER) { conn_sendf(c, MSG_ERROR, "Already registered as a worker"); return; }
-    if (!valid_username(payload, len)) {
+    if (strlen(payload) != len || !protocol_valid_username(payload)) {
         /* The client keeps the connection and may log in again. */
         conn_sendf(c, MSG_ERROR, "Invalid username (1-31 characters: letters, digits, _ - .)");
         return;
@@ -289,6 +278,10 @@ static void on_submit(conn_t *c, char *payload) {
         }
         if (!S_ISREG(st.st_mode)) {
             conn_sendf(c, MSG_SUBMIT_REJECT, "'%s' is not a regular file", bin);
+            return;
+        }
+        if (st.st_size <= 0) {
+            conn_sendf(c, MSG_SUBMIT_REJECT, "'%s' is an empty file", bin);
             return;
         }
         if (access(bin, R_OK) != 0) {

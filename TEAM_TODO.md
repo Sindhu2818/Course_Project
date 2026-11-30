@@ -35,12 +35,12 @@ _Last updated: 23 Nov 2026 (Sindhu)_
 - [x] **Wire PATH detection into submit.** `on_submit()` in `src_scheduler/handlers.c` has `TODO(Sindhu, §1)`: call `sched_find_in_path()` so `submit nosuchcmd` is rejected at submit time instead of failing on the worker.
 - [x] **Day 3 events:** use `notify_owner(job, "Job %d RUNNING on Worker %d.", ...)` from `handlers.c`. It sends `MSG_EVENT` to every session logged in under the job owner's name, so a reconnected client still gets its events.
 - [x] **Day 3 `status`:** the scheduler already answers with Status, User, Assigned to, Binary and Request (`on_status()` in `handlers.c`). Extend that function rather than writing a second one.
-- [ ] **Username check is in two places now:** `protocol_valid_username()` in `protocol.h` and `valid_username()` in `handlers.c`. Hitesh will switch the scheduler to the shared one.
+- [x] **Username check is in two places now:** `protocol_valid_username()` in `protocol.h` and `valid_username()` in `handlers.c`. Hitesh will switch the scheduler to the shared one.
 - [x] FYI: Hitesh restored your `progs` Makefile target (it was dropped in `73bb78f`) and silenced a warning in `tests/progs/infinite_loop.c`.
 
 ## Hitesh
 
-- [ ] Switch `handlers.c` to `protocol_valid_username()` and delete the local copy.
+- [x] Switch `handlers.c` to `protocol_valid_username()` and delete the local copy.
 - [x] Day 3: the scheduling pass in `schedule_pass()` (now `src_scheduler/pass.c`): order → match → choose → no-match (§4B).
 - [x] §4C: when a worker goes DEAD (`handle_close()` in `handlers.c`), move its RUNNING jobs RUNNING → LOST → QUEUED, up to 3 attempts.
 - [x] §4C: heartbeat timeouts (ALIVE → SUSPECTED → DEAD) and SUSPECTED → ALIVE on a heartbeat (`on_heartbeat()`).

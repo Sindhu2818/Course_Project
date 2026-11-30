@@ -15,9 +15,12 @@
  *
  * Run from the repo root (it reads the programs in tests/progs).
  */
+#define _XOPEN_SOURCE 700
+#define _DEFAULT_SOURCE
 #include "worker.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <ftw.h>
 #include <pwd.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,6 +35,11 @@ static int failures = 0;
 #define CHECK(cond, ...) do { \
     if (cond) printf("  ok    "); else { printf("  FAIL  "); failures++; } \
     printf(__VA_ARGS__); printf("\n"); } while (0)
+
+static int rm_entry(const char *p, const struct stat *sb, int flag, struct FTW *ftw) {
+    (void)sb; (void)ftw;
+    return flag == FTW_DP ? rmdir(p) : unlink(p);
+}
 
 static char *read_file(const char *path, size_t *len_out) {
     FILE *f = fopen(path, "rb");
@@ -107,9 +115,8 @@ static int run_job_sampled(int id, const char *cmd, int path_cmd, int ram, int t
     *log = read_file(lp, NULL);
     if (!*log) *log = strdup("");
 
-    char rm[PATH_MAX + 32];
-    snprintf(rm, sizeof rm, "rm -rf %s", spec.job_dir);   /* test cleanup only */
-    if (system(rm) != 0) fprintf(stderr, "cleanup of %s failed\n", spec.job_dir);
+    if (nftw(spec.job_dir, rm_entry, 16, FTW_DEPTH | FTW_PHYS) < 0 && errno != ENOENT)
+        fprintf(stderr, "cleanup of %s failed\n", spec.job_dir);
     free(m.payload);
     return st;
 }

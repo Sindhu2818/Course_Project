@@ -177,6 +177,7 @@ static void process_input(client_t *c, char *inbuf, size_t *inlen, int *discard_
 }
 
 int main(int argc, char **argv) {
+    setvbuf(stdout, NULL, _IOLBF, 0);
     client_t c;
     if (parse_args(argc, argv, &c) < 0) {
         fprintf(stderr, "Usage: %s [<scheduler_ip> <scheduler_port>] [-user <username>] [-discovery-port <port>]\n", argv[0]);
