@@ -110,6 +110,12 @@ def priority():
     finally:
         s.stop()
 
+def nap(w, secs):
+    """Sleep while heartbeating, so the fake worker isn't declared DEAD (§4C)."""
+    end = time.time() + secs
+    while time.time() < end:
+        w.send("HEARTBEAT", "cpu=0 jobs=1"); time.sleep(min(1.0, max(0, end - time.time())))
+
 def aging():
     print("PRIORITY aging: +1 per 10 s queued, floor 1 (about 21 s)")
     s = Sched("PRIORITY")
@@ -120,9 +126,9 @@ def aging():
         c.recv(); assigned(w)
         old = submit(c, "cores=1 ram=100 time=5 prio=3")
         t0 = time.time()
-        time.sleep(10.3)
+        nap(w, 10.3)
         check("priority 3 (effective 2)" in status(c, old), "prio 3 job is effective 2 after 10 s")
-        time.sleep(max(0, 20.4 - (time.time() - t0)))
+        nap(w, max(0, 20.4 - (time.time() - t0)))
         check("priority 3 (effective 1)" in status(c, old), "and effective 1 after 20 s")
         new = submit(c, "cores=1 ram=100 time=5 prio=1")
         done(w, blocker); c.recv()

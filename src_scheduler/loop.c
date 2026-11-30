@@ -145,6 +145,8 @@ int sched_run(void) {
         if (now >= next_tick) {
             next_tick = now + SCHED_TICK_MS;
             g_pass_wanted = 1;
+            workers_check_heartbeats(now);
+            conn_reap(handle_close);
         }
         if (g_pass_wanted) schedule_pass();
     }

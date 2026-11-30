@@ -131,9 +131,9 @@ Shared live checklist: https://claude.ai/artifact/YTUXgqjBWGgbi6ojHjM3e1 (tick b
 ## Day 5 · Wed 25 Nov · M2: Heartbeats, telemetry, streaming logs
 
 **Hitesh**
-- [ ] Heartbeat every 2 s; missed-count → SUSPECTED (1) → DEAD (3) (§4C)
-- [ ] SUSPECTED goes back to ALIVE when a heartbeat arrives; only ALIVE workers qualify
-- [ ] Treat a dropped TCP connection as DEAD
+- [x] Heartbeat every 2 s; missed-count → SUSPECTED (1) → DEAD (3) (§4C)
+- [x] SUSPECTED goes back to ALIVE when a heartbeat arrives; only ALIVE workers qualify
+- [x] Treat a dropped TCP connection as DEAD
 
 **Pavan**
 - [x] Telemetry on Linux: `/proc/<pid>/stat` + `statm` (RSS, page faults, CPU time) (§5D)

@@ -43,4 +43,4 @@ _Last updated: 23 Nov 2026 (Sindhu)_
 - [ ] Switch `handlers.c` to `protocol_valid_username()` and delete the local copy.
 - [x] Day 3: the scheduling pass in `schedule_pass()` (now `src_scheduler/pass.c`): order → match → choose → no-match (§4B).
 - [ ] §4C: when a worker goes DEAD (`handle_close()` in `handlers.c`), move its RUNNING jobs RUNNING → LOST → QUEUED, up to 3 attempts.
-- [ ] §4C: heartbeat timeouts (ALIVE → SUSPECTED → DEAD) and SUSPECTED → ALIVE on a heartbeat (`on_heartbeat()`).
+- [x] §4C: heartbeat timeouts (ALIVE → SUSPECTED → DEAD) and SUSPECTED → ALIVE on a heartbeat (`on_heartbeat()`).

@@ -23,6 +23,7 @@
 #define HEARTBEAT_MS         2000     /* §4C worker heartbeat period */
 #define SUSPECT_AFTER_MISSES 1        /* §4C ALIVE -> SUSPECTED */
 #define DEAD_AFTER_MISSES    3        /* §4C SUSPECTED -> DEAD (~6 s) */
+#define HEARTBEAT_GRACE_MS   500      /* slack so a slightly late heartbeat is not a miss */
 #define FIRST_WORKER_ID      1001     /* §2B */
 #define FIRST_JOB_ID         1
 #define HASH_HEX_LEN         64       /* SHA-256 hex digest (§13) */
@@ -159,6 +160,7 @@ int       worker_fits(const worker_t *w, const job_t *j); /* ALIVE + enough free
 void      worker_allocate(worker_t *w, const job_t *j);
 void      worker_release(worker_t *w, const job_t *j);
 void      worker_set_state(worker_t *w, worker_state_t s, const char *reason);
+void      workers_check_heartbeats(long now); /* §4C: count misses, ALIVE -> SUSPECTED -> DEAD */
 void      workers_free_all(void);
 
 /* conn.c: every open TCP connection, with a non-blocking frame reader and a

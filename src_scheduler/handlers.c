@@ -328,9 +328,10 @@ static void on_submit(conn_t *c, char *payload) {
 /* "cpu=12 jobs=1\njob=<id> rss_kb=<n> cpu_ms=<n> faults=<n>\n..." (§4C, §5D) */
 static void on_heartbeat(conn_t *c, char *payload) {
     worker_t *w = worker_find(c->worker_id);
-    if (!w) return;
+    if (!w || w->state == WORKER_DEAD) return;     /* DEAD stays dead: register again */
     w->last_hb_ms = now_ms();
     w->missed_hb = 0;
+    if (w->state == WORKER_SUSPECTED) worker_set_state(w, WORKER_ALIVE, "heartbeat received");
     int cpu, njobs;
     if (sscanf(payload, "cpu=%d jobs=%d", &cpu, &njobs) == 2) {
         w->cpu_pct = cpu < 0 ? 0 : cpu > 100 ? 100 : cpu;
@@ -352,7 +353,6 @@ static void on_heartbeat(conn_t *c, char *payload) {
         j->page_faults = faults;
         j->have_telemetry = 1;
     }
-    /* TODO(Hitesh, §4C): SUSPECTED -> ALIVE on a heartbeat; per-job telemetry (§5D). */
     g_pass_wanted = 1;                      /* §4A: a heartbeat arrived */
 }
 

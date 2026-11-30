@@ -3,6 +3,7 @@
  * Worker N lives at index N - FIRST_WORKER_ID. */
 #include "scheduler.h"
 #include "log.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -85,6 +86,30 @@ void worker_set_state(worker_t *w, worker_state_t s, const char *reason) {
         log_line("SCHEDULER", "Worker %d -> %s (%s)", w->id, worker_state_name(s), reason);
     } else {
         log_line("SCHEDULER", "Worker %d -> %s", w->id, worker_state_name(s));
+    }
+}
+
+/* §4C: run once per scheduling tick. A miss is one full heartbeat period (plus
+ * a little grace) without a heartbeat. 1 miss -> SUSPECTED, 3 -> DEAD, and a DEAD
+ * worker's connection is closed so a late heartbeat can't revive it; it must
+ * register again under a new ID. Only ALIVE and SUSPECTED workers are timed. */
+void workers_check_heartbeats(long now) {
+    for (int i = 0; i < nworkers; i++) {
+        worker_t *w = workers[i];
+        if (w->state != WORKER_ALIVE && w->state != WORKER_SUSPECTED) continue;
+        long late = now - w->last_hb_ms - HEARTBEAT_GRACE_MS;
+        w->missed_hb = late < 0 ? 0 : (int)(late / HEARTBEAT_MS);
+
+        if (w->missed_hb >= DEAD_AFTER_MISSES) {
+            char why[64];
+            snprintf(why, sizeof why, "%d heartbeats missed", w->missed_hb);
+            worker_set_state(w, WORKER_DEAD, why);
+            /* TODO(Hitesh, Day 6, §4C): rescue its RUNNING jobs here. */
+            conn_t *c = conn_find(w->conn);
+            if (c) c->dead = 1;
+        } else if (w->missed_hb >= SUSPECT_AFTER_MISSES && w->state == WORKER_ALIVE) {
+            worker_set_state(w, WORKER_SUSPECTED, "heartbeat missed");
+        }
     }
 }
 
