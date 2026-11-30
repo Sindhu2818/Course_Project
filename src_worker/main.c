@@ -30,7 +30,16 @@ static char g_tag[32] = WORKER_TAG;    /* "WORKER <id>" once registered */
 
 volatile sig_atomic_t g_stop = 0;
 
-static void on_signal(int s) { (void)s; g_stop = 1; }
+/* §9: the first Ctrl+C drains (finish running jobs, then exit); a second one,
+ * or SIGTERM, stops at once and kills whatever is still running. */
+static volatile sig_atomic_t g_sigint = 0;
+static int g_draining = 0;             /* DRAIN sent: no new jobs, exit when idle */
+static int g_drain_requested = 0;      /* "drain" typed on stdin */
+
+static void on_signal(int s) {
+    if (s == SIGINT && !g_sigint) { g_sigint = 1; return; }
+    g_stop = 1;
+}
 
 
 static void usage(const char *prog) {
@@ -147,9 +156,7 @@ static int find_scheduler(char *ip, size_t ip_len, int *port) {
 static void on_admin_command(const char *cmd, void *ctx) {
     (void)ctx;
     if (!strcasecmp(cmd, "drain")) {
-        /* Real draining (DRAIN message, finish jobs, exit) is section 9. */
-        log_line(g_tag, "Drain requested (stub): exiting.");
-        g_stop = 1;
+        g_drain_requested = 1;
     } else {
         log_line(g_tag, "Unknown command '%s'. Available: drain", cmd);
     }
@@ -214,10 +221,42 @@ static void report_not_started(int fd, int id, const char *reason) {
         log_line(g_tag, "WARNING: Job %d: failed to send JOB_DONE.", id);
 }
 
+/* §9: tell the scheduler to stop sending work, keep running what we have. */
+static void begin_drain(int fd, const char *why) {
+    if (g_draining) return;
+    g_draining = 1;
+    log_line(g_tag, "Drain requested (%s): no new jobs, waiting for %d running job(s).", why, monitor_count());
+    if (send_msg(fd, MSG_DRAIN, "", 0) < 0)
+        log_line(g_tag, "WARNING: could not send DRAIN to the scheduler.");
+}
+
+/* "<job_id>[ <reason>]" (§5C, §10) */
+static void on_cancel_job(const msg_t *m) {
+    int id = 0, off = 0;
+    if (sscanf(m->payload, "%d%n", &id, &off) < 1 || id < 1) {
+        log_line(g_tag, "ERROR: malformed CANCEL_JOB ignored.");
+        return;
+    }
+    const char *reason = m->payload + off;
+    while (*reason == ' ') reason++;
+    if (monitor_stop_job(id, reason, g_tag) < 0)
+        log_line(g_tag, "CANCEL_JOB for Job %d ignored: not running here.", id);
+}
+
+static void on_migrate_job(const msg_t *m) {
+    int id = 0;
+    if (sscanf(m->payload, "%d", &id) < 1 || monitor_migrate_job(id, g_tag) < 0)
+        log_line(g_tag, "MIGRATE for an unknown job ignored.");
+}
+
 static void on_assign_job(int fd, const msg_t *m) {
     worker_job_spec_t spec;
     if (worker_parse_assign_job(m, &spec) < 0) {
         log_line(g_tag, "ERROR: malformed ASSIGN_JOB ignored.");
+        return;
+    }
+    if (g_draining) {                   /* assigned just before the scheduler saw DRAIN */
+        report_not_started(fd, spec.id, "Worker is draining");
         return;
     }
     log_line(g_tag, "Job %d ASSIGNED (%s), forking...", spec.id, spec.cmd);
@@ -281,6 +320,12 @@ int main(int argc, char **argv) {
     admin_reader_t admin;
     admin_init(&admin, STDIN_FILENO);
     while (!g_stop) {
+        if (g_sigint) begin_drain(sched_fd, "Ctrl+C");
+        if (g_drain_requested) begin_drain(sched_fd, "drain command");
+        if (g_draining && monitor_count() == 0) {
+            log_line(g_tag, "Drain complete: no jobs left.");
+            break;
+        }
         struct pollfd p[3];
         nfds_t n = 0;
         p[n].fd = sched_fd; p[n].events = POLLIN; p[n].revents = 0; n++;
@@ -307,6 +352,8 @@ int main(int argc, char **argv) {
                 break;
             }
             if (m.type == MSG_ASSIGN_JOB) on_assign_job(sched_fd, &m);
+            else if (m.type == MSG_CANCEL_JOB) on_cancel_job(&m);
+            else if (m.type == MSG_MIGRATE) on_migrate_job(&m);
             else if (m.type == MSG_ERROR) log_line(g_tag, "Scheduler error: %s", m.payload);
             else log_line(g_tag, "Ignoring message type %u from scheduler.", m.type);
             msg_free(&m);

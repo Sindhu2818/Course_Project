@@ -46,8 +46,29 @@ typedef struct {
     int       have_usage;               /* usage holds at least one sample */
     job_usage_t usage;                  /* latest telemetry sample (§5D) */
     long      peak_rss_kb;              /* highest RSS seen while sampling */
-    int       rss_warned;               /* macOS: over-limit already logged */
+    long long kill_at_ms;               /* migrate: SIGKILL at this time if SIGTERM was ignored (0 = none) */
 } mjob_t;
+
+/* §5E: signal number -> "SIGSEGV (Segmentation fault)" style text. */
+static const char *signal_text(int sig, char *buf, size_t cap) {
+    static const struct { int sig; const char *name, *what; } t[] = {
+        { SIGSEGV, "SIGSEGV", "Segmentation fault" },
+        { SIGFPE,  "SIGFPE",  "Floating point exception" },
+        { SIGABRT, "SIGABRT", "Aborted" },
+        { SIGBUS,  "SIGBUS",  "Bus error" },
+        { SIGILL,  "SIGILL",  "Illegal instruction" },
+        { SIGKILL, "SIGKILL", "Killed" },
+        { SIGTERM, "SIGTERM", "Terminated" },
+        { SIGXCPU, "SIGXCPU", "CPU time limit exceeded" },
+        { SIGPIPE, "SIGPIPE", "Broken pipe" },
+        { SIGHUP,  "SIGHUP",  "Hangup" },
+        { SIGINT,  "SIGINT",  "Interrupted" },
+    };
+    for (size_t i = 0; i < sizeof t / sizeof t[0]; i++)
+        if (t[i].sig == sig) { snprintf(buf, cap, "%s (%s)", t[i].name, t[i].what); return buf; }
+    snprintf(buf, cap, "signal %d", sig);
+    return buf;
+}
 
 static mjob_t g_mjobs[MONITOR_MAX_JOBS];
 static int    g_count = 0;
@@ -158,6 +179,18 @@ static void finish_job(int fd, mjob_t *j, int status, const struct rusage *ru, c
     if (!j->reason[0] && exit_code == EXEC_SETUP_FAILED && !sig)
         snprintf(j->reason, sizeof j->reason, "Job setup failed on worker (see job output)");
 
+    /* §5E crash diagnosis. Reasons the worker already knows (timeout, cancel,
+     * preempt, migrate, memory limit) were set earlier and win over the raw
+     * signal, because those kills all show up as SIGKILL or SIGTERM. */
+    if (!j->reason[0] && sig) {
+        char sn[64];
+        snprintf(j->reason, sizeof j->reason, "Terminated by signal %d: %s", sig, signal_text(sig, sn, sizeof sn));
+    } else if (!j->reason[0] && exit_code == 127) {
+        snprintf(j->reason, sizeof j->reason, "Command not found (exit code 127)");
+    } else if (!j->reason[0] && exit_code != 0) {
+        snprintf(j->reason, sizeof j->reason, "Exited with code %d", exit_code);
+    }
+
     int ok = !j->reason[0] && !sig && exit_code == 0;
 
     long peak_kb = ru->ru_maxrss;
@@ -170,9 +203,7 @@ static void finish_job(int fd, mjob_t *j, int status, const struct rusage *ru, c
     long faults = ru->ru_minflt + ru->ru_majflt;
 
     if (ok) log_line(tag, "Job %d COMPLETED (exit 0).", j->id);
-    else if (j->reason[0]) log_line(tag, "Job %d FAILED: %s", j->id, j->reason);
-    else if (sig) log_line(tag, "Job %d FAILED: terminated by signal %d.", j->id, sig);
-    else log_line(tag, "Job %d FAILED: exit code %d.", j->id, exit_code);
+    else log_line(tag, "Job %d FAILED: %s", j->id, j->reason);
 
     if (fd >= 0) {
         send_new_output(fd, j, tag);
@@ -212,17 +243,15 @@ static void sample_all(const char *tag) {
         j->usage = u;
         j->have_usage = 1;
         if (u.rss_kb > j->peak_rss_kb) j->peak_rss_kb = u.rss_kb;
-#ifdef __APPLE__
-        /* macOS ignores RLIMIT_AS, so -ram has to be checked against RSS (§5A).
-         * TODO(Pavan, Day 6): SIGKILL the job here with a memory-limit reason. */
-        if (!j->rss_warned && j->ram_mb > 0 && u.rss_kb > (long)j->ram_mb * 1024) {
-            j->rss_warned = 1;
-            log_line(tag, "WARNING: Job %d RSS %ldMB is over its %dMB limit.",
+        /* macOS ignores RLIMIT_AS, so -ram is enforced by watching RSS (§5A).
+         * Linux already stops the job through RLIMIT_AS before RSS gets here. */
+        if (!j->reason[0] && j->ram_mb > 0 && u.rss_kb > (long)j->ram_mb * 1024) {
+            snprintf(j->reason, sizeof j->reason, "Memory limit exceeded (%dMB limit, RSS %ldMB)",
+                     j->ram_mb, u.rss_kb / 1024);
+            log_line(tag, "Job %d RSS %ldMB is over its %dMB limit, sending SIGKILL.",
                      j->id, u.rss_kb / 1024, j->ram_mb);
+            if (kill(-j->pid, SIGKILL) < 0) kill(j->pid, SIGKILL);
         }
-#else
-        (void)tag;
-#endif
     }
 }
 
@@ -243,6 +272,11 @@ void monitor_tick(int sched_fd, const char *tag) {
     long long now = monitor_now_ms();
     for (int i = 0; i < MONITOR_MAX_JOBS; i++) {
         mjob_t *j = &g_mjobs[i];
+        if (j->used && j->kill_at_ms && now >= j->kill_at_ms) {
+            j->kill_at_ms = 0;
+            log_line(tag, "Job %d ignored SIGTERM, sending SIGKILL.", j->id);
+            if (kill(-j->pid, SIGKILL) < 0) kill(j->pid, SIGKILL);
+        }
         if (!j->used || j->reason[0] || now < j->deadline_ms) continue;
         snprintf(j->reason, sizeof j->reason, "Wall-clock timeout exceeded (%ds limit)", j->time_limit_s);
         log_line(tag, "Job %d hit its %ds wall-clock limit, sending SIGKILL.", j->id, j->time_limit_s);
@@ -258,10 +292,40 @@ void monitor_tick(int sched_fd, const char *tag) {
 
 long long monitor_next_wake_ms(void) {
     long long t = g_next_tail_ms;
-    for (int i = 0; i < MONITOR_MAX_JOBS; i++)
-        if (g_mjobs[i].used && !g_mjobs[i].reason[0] && g_mjobs[i].deadline_ms < t)
-            t = g_mjobs[i].deadline_ms;
+    for (int i = 0; i < MONITOR_MAX_JOBS; i++) {
+        if (!g_mjobs[i].used) continue;
+        if (!g_mjobs[i].reason[0] && g_mjobs[i].deadline_ms < t) t = g_mjobs[i].deadline_ms;
+        if (g_mjobs[i].kill_at_ms && g_mjobs[i].kill_at_ms < t) t = g_mjobs[i].kill_at_ms;
+    }
     return t;
+}
+
+static mjob_t *find_id(int id) {
+    for (int i = 0; i < MONITOR_MAX_JOBS; i++)
+        if (g_mjobs[i].used && g_mjobs[i].id == id) return &g_mjobs[i];
+    return NULL;
+}
+
+/* Cancel / preempt (§5C, §10): record the reason first so it overrides the
+ * SIGKILL in the final report, then kill the whole process group. */
+int monitor_stop_job(int id, const char *reason, const char *tag) {
+    mjob_t *j = find_id(id);
+    if (!j) return -1;
+    if (!j->reason[0]) snprintf(j->reason, sizeof j->reason, "%s", reason && *reason ? reason : "Cancelled");
+    log_line(tag, "Job %d stopping: %s", j->id, j->reason);
+    if (kill(-j->pid, SIGKILL) < 0) kill(j->pid, SIGKILL);
+    return 0;
+}
+
+/* Migrate (§14): SIGTERM now, SIGKILL after MONITOR_MIGRATE_GRACE_MS. */
+int monitor_migrate_job(int id, const char *tag) {
+    mjob_t *j = find_id(id);
+    if (!j) return -1;
+    if (!j->reason[0]) snprintf(j->reason, sizeof j->reason, "Migrated to another worker");
+    log_line(tag, "Job %d migrating: SIGTERM, SIGKILL in %d ms if it keeps running.", j->id, MONITOR_MIGRATE_GRACE_MS);
+    if (kill(-j->pid, SIGTERM) < 0) kill(j->pid, SIGTERM);
+    j->kill_at_ms = monitor_now_ms() + MONITOR_MIGRATE_GRACE_MS;
+    return 0;
 }
 
 void monitor_kill_all(const char *tag) {

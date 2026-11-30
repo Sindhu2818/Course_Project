@@ -155,10 +155,10 @@ Shared live checklist: https://claude.ai/artifact/YTUXgqjBWGgbi6ojHjM3e1 (tick b
 - [x] Load-aware choose (lower cpu%, then fewer jobs) with the "chosen over" log (§4D)
 
 **Pavan**
-- [ ] Crash diagnosis: WIFEXITED/WIFSIGNALED, signal names, 127 = command not found (§5E)
-- [ ] Worker-known reasons (timeout, cancel, preempt, migrate) override signal numbers
-- [ ] macOS RSS watchdog: SIGKILL when RSS exceeds `-ram`
-- [ ] Drain via the stdin `drain` command or SIGINT → DRAIN msg, finish jobs, exit (§9)
+- [x] Crash diagnosis: WIFEXITED/WIFSIGNALED, signal names, 127 = command not found (§5E)
+- [x] Worker-known reasons (timeout, cancel, preempt, migrate) override signal numbers
+- [x] macOS RSS watchdog: SIGKILL when RSS exceeds `-ram`
+- [x] Drain via the stdin `drain` command or SIGINT → DRAIN msg, finish jobs, exit (§9)
 
 **Sindhu**
 - [ ] Cancel: QUEUED removed; RUNNING → worker SIGKILL + `waitpid`; WAITING cancelled (§5C)

@@ -107,6 +107,10 @@ void      monitor_tick(int sched_fd, const char *tag);   /* deadlines + output t
 long long monitor_next_wake_ms(void);   /* earliest deadline or tail time */
 long long monitor_now_ms(void);         /* CLOCK_MONOTONIC in ms */
 void      monitor_kill_all(const char *tag);
+#define MONITOR_MIGRATE_GRACE_MS 2000   /* §14: SIGTERM, then SIGKILL after 2 s */
+/* The worker knows why these jobs ended, so the reason beats the signal number (§5E). */
+int       monitor_stop_job(int id, const char *reason, const char *tag);   /* cancel / preempt: SIGKILL; -1 = no such job */
+int       monitor_migrate_job(int id, const char *tag);                    /* SIGTERM, SIGKILL after the grace period */
 /* Append one "job=<id> rss_kb=<n> cpu_ms=<n> faults=<n>\n" line per running job
  * (latest sample) to buf for the heartbeat (§4C, §5D). Returns bytes written. */
 size_t    monitor_heartbeat_lines(char *buf, size_t cap);
