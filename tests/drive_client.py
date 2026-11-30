@@ -109,6 +109,7 @@ if __name__ == "__main__":
     ns = ap.parse_args()
 
     srv = None
+    wproc = None
     if ns.unit:
         srv = subprocess.Popen(
             ["./fake_scheduler", str(ns.port), str(ns.discovery_port)],
@@ -116,23 +117,53 @@ if __name__ == "__main__":
             stderr=subprocess.DEVNULL,
         )
         time.sleep(0.4)
+    else:
+        import socket
+        probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        need_srv = probe.connect_ex(("127.0.0.1", ns.port)) != 0
+        probe.close()
+        if need_srv:
+            srv = subprocess.Popen(
+                ["./scheduler", str(ns.port), "PRIORITY", "-discovery-port", str(ns.discovery_port)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            time.sleep(0.4)
+            wproc = subprocess.Popen(
+                ["./worker", "127.0.0.1", str(ns.port), "-cores", "2", "-ram", "512",
+                 "-discovery-port", str(ns.discovery_port)],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            time.sleep(0.6)
 
     try:
         validate_username_and_same_name_logins("127.0.0.1", ns.port, ns.discovery_port)
         c_args = ("127.0.0.1", str(ns.port), "-user", "kaush", "-discovery-port", str(ns.discovery_port))
-        out, alive = run(
-            [
+        if ns.unit:
+            steps = [
                 ("type", "submit /bin/ls -cores 1 -ram 128 -time 5 -prio 1", 0.6),
                 ("type", "logs 1 -f", 7.0),
                 ("type", "logs 2 -f", 2.5),
                 ("sigint", None, 1.0),
                 ("type", "status 1", 1.0),
-            ],
-            args=c_args,
-        )
+            ]
+        else:
+            steps = [
+                ("type", "nodes", 0.5),
+                ("type", "submit /bin/ls -cores 1 -ram 128 -time 5 -prio 1", 1.2),
+                ("type", "status 1", 0.6),
+                ("sigint", None, 0.5),
+                ("type", "status 1", 0.5),
+            ]
+        out, alive = run(steps, args=c_args)
         print(out.replace("\x1b[K", "<CLR>").replace("\r", "<CR>"))
         print("client still alive after Ctrl+C:", alive)
     finally:
+        if wproc and wproc.poll() is None:
+            wproc.terminate()
+            wproc.wait()
         if srv and srv.poll() is None:
             srv.terminate()
             srv.wait()

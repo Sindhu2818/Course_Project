@@ -12,6 +12,7 @@
 /tests/progs/writes_home
 /tests/progs/checkpoint_counter
 /exec_test
+/m1_check
 __pycache__/
 # macOS debug symbols from one-step -g builds (tests/progs)
 *.dSYM/

@@ -37,11 +37,15 @@ exec_test: tests/exec_test.o src_worker/cache.o src_worker/exec.o src_worker/tel
 tests/exec_test.o: tests/exec_test.c $(HDRS)
 	$(CC) $(CFLAGS) -Isrc_worker -c -o $@ $<
 
+# Milestone 1 end-to-end integration check in C: make m1_check && ./m1_check
+m1_check: tests/m1_check.o $(COMMON) | all
+	$(CC) $(CFLAGS) -o $@ tests/m1_check.o $(COMMON)
+
 %.o: %.c $(HDRS)
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 clean:
-	rm -f */*.o scheduler client fake_scheduler worker exec_test $(PROGS)
+	rm -f */*.o scheduler client fake_scheduler worker exec_test m1_check $(PROGS)
 	rm -rf tests/progs/*.dSYM *.dSYM   # macOS: -g on a one-step compile+link
 
 .PHONY: all progs clean

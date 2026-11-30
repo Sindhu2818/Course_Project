@@ -4,7 +4,7 @@ A fault-tolerant distributed compute cluster written in C over plain TCP and UDP
 
 - **`scheduler`** — Central server that answers UDP discovery broadcasts, authenticates clients, tracks workers and their resources, maintains a bounded 1024-job queue, schedules jobs under `FIFO` or `PRIORITY` (with aging), buffers output logs, and pushes asynchronous `[Event]` notifications to job owners.
 - **`worker`** — Execution daemon that discovers the scheduler via UDP (or falls back to an explicit IP/port), clamps offered capacity to physical host limits, isolates each job in `/tmp/osn_job_<id>`, drops privileges to `nobody` when run under `sudo`, enforces CPU/RAM/process/wall-clock limits, captures output, and reports telemetry and crash diagnosis.
-- **`client`** — Interactive shell that discovers the scheduler, logs in a user (allowing multiple concurrent sessions under the same username), Multiplexes `stdin` and the scheduler socket with `poll()` so `[Event]` lines appear while idle at the `client>` prompt, and automatically reconnects if the connection drops.
+- **`client`** — Interactive shell that discovers the scheduler, logs in a user (allowing multiple concurrent sessions under the same username), multiplexes `stdin` and the scheduler socket with `poll()` so `[Event]` lines appear while idle at the `client>` prompt, and automatically reconnects if the connection drops.
 
 ---
 
@@ -36,7 +36,9 @@ A fault-tolerant distributed compute cluster written in C over plain TCP and UDP
 │   ├── sysinfo.c            # Host core and physical RAM detection (Linux sysconf / macOS sysctl)
 │   ├── telemetry.c          # Live job RSS, CPU time, page faults (Linux /proc, macOS proc_pidinfo) (§5D)
 │   ├── admin.c              # Non-blocking stdin reader for local 'drain' command (§9)
-│   └── cache.c              # MSG_ASSIGN_JOB parser and /tmp/osn_job_<id> binary staging (§1, §5A)
+│   ├── cache.c              # MSG_ASSIGN_JOB parser and /tmp/osn_job_<id> binary staging (§1, §5A)
+│   ├── exec.c               # fork + execvp job runner with privilege drop and rlimits (§5A, §5B)
+│   └── monitor.c            # SIGCHLD self-pipe, wall-clock deadlines, output tailing, JOB_DONE
 ├── src_client/
 │   ├── client.h             # Client state and incremental frame reader
 │   ├── main.c               # poll() loop over stdin + scheduler socket, Ctrl+C handling (§3)
@@ -44,7 +46,8 @@ A fault-tolerant distributed compute cluster written in C over plain TCP and UDP
 │   ├── commands.c           # Command parser (nodes, submit, status, logs, cancel, help, exit)
 │   └── display.c            # Prompt rendering, asynchronous [Event] printing, log streaming
 └── tests/
-    ├── m1_check.sh          # End-to-end Milestone 1 verification script
+    ├── m1_check.c           # End-to-end Milestone 1 verification program in C
+    ├── exec_test.c          # Unit test for worker job isolation, rlimits, and output capture
     ├── sched_day2.py        # Protocol-level test suite for scheduler handlers, events, and queue cap
     ├── sched_day3.py        # Scheduling pass: FIFO/PRIORITY order, aging, choose, full-queue latency
     ├── drive_client.py      # Automated client driver (login validation, same-name sessions, logs)
@@ -199,14 +202,18 @@ Every message on a TCP connection is a single length-prefixed frame in network b
 
 ## Running Tests
 
-```bash
-# Full Milestone 1 verification suite (builds, runs spec example sessions, and checks logs)
-bash tests/m1_check.sh
+```text
+# Full Milestone 1 verification suite in C (builds, runs spec example sessions, and checks logs)
+make m1_check && ./m1_check
+
+# Worker isolation and rlimits unit test in C
+make exec_test && ./exec_test
 
 # Protocol-level scheduler test (login, nodes, submit, PATH validation, 1024 queue cap, events)
 python3 tests/sched_day2.py
 python3 tests/sched_day3.py   # ~30 s (aging waits 20 s)
 
-# Client interactive test against mock scheduler (username validation, same-name sessions, logs -f)
+# Client interactive test against real scheduler or mock scheduler (--unit)
+python3 tests/drive_client.py
 python3 tests/drive_client.py --unit
 ```
