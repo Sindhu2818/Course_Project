@@ -65,6 +65,7 @@ typedef struct {
     char        cmd[PATH_MAX];        /* command or path as submitted */
     char        job_dir[PATH_MAX];    /* "/tmp/osn_job_<id>" */
     char        bin_path[PATH_MAX];   /* "/tmp/osn_job_<id>/<name>" if file written, else "" */
+    char        ckpt_dir[PATH_MAX];   /* "<job_dir>/checkpoint", exported as $OSN_CHECKPOINT_DIR (§14) */
     char        exec_arg[PATH_MAX];   /* "./<name>" or cmd to pass to execvp() after chdir(job_dir) */
     const void *bin_data;             /* raw binary bytes inside msg_t payload */
     size_t      bin_len;              /* byte count of bin_data */
@@ -86,6 +87,13 @@ char  *worker_cache_hash_list(void);
 #define CACHE_SIZE_ENV "OSN_CACHE_SIZE_MB"
 #define CACHE_DEFAULT_MB 512
 long long worker_cache_limit_bytes(void);
+
+/* ckpt.c: per-job checkpoint directory and restore (§14) */
+#define CKPT_ENV    "OSN_CHECKPOINT_DIR"
+#define CKPT_SUBDIR "checkpoint"        /* inside the job dir */
+#define CKPT_FILE   "state"             /* the one file a job saves its progress in */
+void worker_ckpt_receive(const msg_t *m);          /* MSG_CHECKPOINT from the scheduler: keep it for the job */
+int  worker_ckpt_prepare(worker_job_spec_t *spec); /* create the dir, place a pending checkpoint */
 
 /* exec.c: fork + execvp a staged job with §5A isolation and §5B output capture */
 #define EXEC_JOB_USER      "nobody"     /* unprivileged user every job runs as */

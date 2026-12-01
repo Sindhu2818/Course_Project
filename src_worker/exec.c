@@ -72,7 +72,7 @@ static void child_fail(const char *fmt, ...) {
     _exit(EXEC_SETUP_FAILED);
 }
 
-/* chown the job dir and every file directly inside it (cache.c writes a flat dir). */
+/* chown the job dir and everything inside it, including checkpoint/ (§14). */
 static void child_chown_dir(const char *dir) {
     if (chown(dir, g_nobody_uid, g_nobody_gid) < 0)
         child_fail("[worker] chown %s: %s", dir, strerror(errno));
@@ -84,6 +84,8 @@ static void child_chown_dir(const char *dir) {
         char p[PATH_MAX];
         int n = snprintf(p, sizeof p, "%s/%s", dir, e->d_name);
         if (n < 0 || (size_t)n >= sizeof p) continue;
+        struct stat st;
+        if (lstat(p, &st) == 0 && S_ISDIR(st.st_mode)) { child_chown_dir(p); continue; }
         if (lchown(p, g_nobody_uid, g_nobody_gid) < 0)
             child_fail("[worker] chown %s: %s", p, strerror(errno));
     }
@@ -148,6 +150,8 @@ static void run_child(const worker_job_spec_t *spec) {
     rlim_t mem = (rlim_t)spec->ram_mb * 1024 * 1024;
     child_setrlimit(RLIMIT_AS, mem, mem, "RLIMIT_AS");
     child_setrlimit(RLIMIT_NPROC, (rlim_t)EXEC_NPROC_LIMIT, (rlim_t)EXEC_NPROC_LIMIT, "RLIMIT_NPROC");
+
+    if (spec->ckpt_dir[0]) setenv(CKPT_ENV, spec->ckpt_dir, 1);   /* §14 */
 
     char *argv[] = { (char *)spec->exec_arg, NULL };
     execvp(argv[0], argv);

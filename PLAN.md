@@ -236,9 +236,9 @@ Shared live checklist: https://claude.ai/artifact/YTUXgqjBWGgbi6ojHjM3e1 (tick b
 - [ ] Resume from checkpoint after preemption or a DEAD worker
 
 **Pavan**
-- [ ] Create `OSN_CHECKPOINT_DIR` in the job dir; chown it to nobody
-- [ ] Place the received checkpoint before exec
-- [ ] Migrate kill: SIGTERM, then SIGKILL 2 s later
+- [x] Create `OSN_CHECKPOINT_DIR` in the job dir; chown it to nobody
+- [x] Place the received checkpoint before exec
+- [x] Migrate kill: SIGTERM, then SIGKILL 2 s later
 
 **Sindhu**
 - [ ] Worker checks `stat()` mtime every 500 ms → CHECKPOINT msg

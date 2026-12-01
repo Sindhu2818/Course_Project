@@ -7,9 +7,10 @@ SCHED   = src_scheduler/main.o src_scheduler/loop.o src_scheduler/jobs.o src_sch
           src_scheduler/cache.o src_scheduler/conn.o src_scheduler/handlers.o src_scheduler/pass.o \
           src_scheduler/logbuf.o src_scheduler/preempt.o
 WORKER_OBJS = src_worker/main.o src_worker/sysinfo.o src_worker/admin.o src_worker/cache.o \
-              src_worker/exec.o src_worker/monitor.o src_worker/telemetry.o
+              src_worker/exec.o src_worker/monitor.o src_worker/telemetry.o src_worker/ckpt.o
 PROGS   = tests/progs/hello tests/progs/infinite_loop tests/progs/sleeper tests/progs/mem_leak \
-          tests/progs/segfault tests/progs/fpe tests/progs/writes_home tests/progs/checkpoint_counter
+          tests/progs/segfault tests/progs/fpe tests/progs/writes_home tests/progs/checkpoint_counter \
+          tests/progs/ignore_term
 
 # Executables must be named exactly: scheduler, worker, client (spec Sec 2/3).
 all: scheduler client worker progs
@@ -32,7 +33,7 @@ worker: $(WORKER_OBJS) $(COMMON)
 	$(CC) $(CFLAGS) -o $@ $^
 
 # Job runner unit test (§5A/§5B): ./exec_test, or sudo ./exec_test for the privilege drop.
-exec_test: tests/exec_test.o src_worker/cache.o src_worker/exec.o src_worker/telemetry.o $(COMMON)
+exec_test: tests/exec_test.o src_worker/cache.o src_worker/ckpt.o src_worker/exec.o src_worker/telemetry.o $(COMMON)
 	$(CC) $(CFLAGS) -o $@ $^
 
 tests/exec_test.o: tests/exec_test.c $(HDRS)

@@ -11,6 +11,7 @@
 /tests/progs/fpe
 /tests/progs/writes_home
 /tests/progs/checkpoint_counter
+/tests/progs/ignore_term
 /exec_test
 /m1_check
 /m2_check

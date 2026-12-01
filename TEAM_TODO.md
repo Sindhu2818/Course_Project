@@ -46,3 +46,4 @@ _Last updated: 23 Nov 2026 (Sindhu)_
 - [x] §4C: heartbeat timeouts (ALIVE → SUSPECTED → DEAD) and SUSPECTED → ALIVE on a heartbeat (`on_heartbeat()`).
 - [x] Day 8: submit accepts `preemptible=0|1` and the client has a `-preemptible` flag (needed to make a job a preemption victim). Sindhu: keep it when adding `-depends-on` and `-group` to `do_submit()`.
 - [x] `python3 tests/sched_day8.py` covers drain, reconnect and preemption.
+- [ ] **Checkpoint contract (Pavan's worker side, Day 10):** each job has `<job_dir>/checkpoint/`, exported as `$OSN_CHECKPOINT_DIR`; the checkpoint is the single file `state` in it (what `checkpoint_counter` writes). Sindhu's mtime watcher should send that file as `MSG_CHECKPOINT "<job_id> <seq>\n<bytes>"`. To restore, the scheduler sends the same message to the new worker *before* `MSG_ASSIGN_JOB`; the worker writes it to `checkpoint/state` before exec. After a migrate the old job dir keeps its last `state` (the job saves one on SIGTERM).

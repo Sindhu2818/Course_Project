@@ -375,6 +375,7 @@ int main(int argc, char **argv) {
             if (m.type == MSG_ASSIGN_JOB) on_assign_job(sched_fd, &m);
             else if (m.type == MSG_CANCEL_JOB) on_cancel_job(&m);
             else if (m.type == MSG_MIGRATE) on_migrate_job(&m);
+            else if (m.type == MSG_CHECKPOINT) worker_ckpt_receive(&m);
             else if (m.type == MSG_ERROR) log_line(g_tag, "Scheduler error: %s", m.payload);
             else log_line(g_tag, "Ignoring message type %u from scheduler.", m.type);
             msg_free(&m);

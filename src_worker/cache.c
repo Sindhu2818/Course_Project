@@ -279,7 +279,7 @@ int worker_stage_job_binary(worker_job_spec_t *spec) {
         spec->bin_path[0] = '\0';
         int en = snprintf(spec->exec_arg, sizeof spec->exec_arg, "%s", spec->cmd);
         if (en < 0 || (size_t)en >= sizeof spec->exec_arg) return -1;
-        return 0;
+        return worker_ckpt_prepare(spec);
     }
 
     const void *data = spec->bin_data;
@@ -347,5 +347,5 @@ int worker_stage_job_binary(worker_job_spec_t *spec) {
         unlink(spec->bin_path);
         return -1;
     }
-    return 0;
+    return worker_ckpt_prepare(spec);
 }
