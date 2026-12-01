@@ -179,6 +179,12 @@ static void on_nodes(conn_t *c) {
     free(b.s);
 }
 
+static long kb_to_mb_ceil_nonzero(long kb) {
+    if (kb <= 0) return 0;
+    long mb = (kb + 512) / 1024;
+    return mb > 0 ? mb : 1;
+}
+
 static void on_status(conn_t *c, char *payload) {
     int id;
     if (parse_int(payload, 1, INT_MAX, &id) < 0) { conn_sendf(c, MSG_ERROR, "Usage: status <job_id>"); return; }
@@ -186,6 +192,19 @@ static void on_status(conn_t *c, char *payload) {
     if (!j) { conn_sendf(c, MSG_ERROR, "Job %d does not exist", id); return; }
 
     sbuf_t b = {0};
+    /* §5D telemetry block in the spec's layout: Current RAM while running, Peak RAM once finished. */
+    if (j->state == JOB_RUNNING || j->have_telemetry) {
+        sb_printf(&b, "Job %d [%s]\n", j->id, job_state_name(j->state));
+        if (j->state == JOB_RUNNING) {
+            sb_printf(&b, "  - Current RAM: %ldMB / %dMB Limit\n",
+                      kb_to_mb_ceil_nonzero(j->rss_kb), j->ram_mb);
+        } else {
+            sb_printf(&b, "  - Peak RAM: %ldMB / %dMB Limit\n",
+                      kb_to_mb_ceil_nonzero(j->peak_rss_kb), j->ram_mb);
+        }
+        sb_printf(&b, "  - Page Faults: %ld\n", j->page_faults);
+        sb_printf(&b, "  - CPU Time: %.1fs\n", j->cpu_ms / 1000.0);
+    }
     sb_printf(&b, "[Job %d] Status: %s\n", j->id, job_state_name(j->state));
     sb_printf(&b, "[Job %d] User: %s\n", j->id, j->owner);
     if (j->worker_id) sb_printf(&b, "[Job %d] Assigned to: Worker %d\n", j->id, j->worker_id);
@@ -199,16 +218,6 @@ static void on_status(conn_t *c, char *payload) {
     }
     if (j->attempts > 0)
         sb_printf(&b, "\n[Job %d] Attempts: %d / %d", j->id, j->attempts + 1, MAX_ATTEMPTS);
-    /* §5D: live figures while running, peak RAM once finished. */
-    if (j->state == JOB_RUNNING && j->have_telemetry) {
-        sb_printf(&b, "\n[Job %d] Current RAM: %ldMB / %dMB Limit", j->id, (j->rss_kb + 512) / 1024, j->ram_mb);
-        sb_printf(&b, "\n[Job %d] Page Faults: %ld", j->id, j->page_faults);
-        sb_printf(&b, "\n[Job %d] CPU Time: %.1fs", j->id, j->cpu_ms / 1000.0);
-    } else if (j->state != JOB_RUNNING && j->have_telemetry) {
-        sb_printf(&b, "\n[Job %d] Peak RAM: %ldMB / %dMB Limit", j->id, (j->peak_rss_kb + 512) / 1024, j->ram_mb);
-        sb_printf(&b, "\n[Job %d] Page Faults: %ld", j->id, j->page_faults);
-        sb_printf(&b, "\n[Job %d] CPU Time: %.1fs", j->id, j->cpu_ms / 1000.0);
-    }
     if (j->state == JOB_COMPLETED) {
         sb_printf(&b, "\n[Job %d] Exit Code: %d", j->id, j->exit_code);
     } else if (j->state == JOB_FAILED || j->state == JOB_FAILED_PERMANENT) {

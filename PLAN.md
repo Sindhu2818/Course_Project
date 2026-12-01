@@ -182,8 +182,8 @@ Shared live checklist: https://claude.ai/artifact/YTUXgqjBWGgbi6ojHjM3e1 (tick b
 - [x] Telemetry figures sanity-checked against `top` on both OSes
 
 **Sindhu**
-- [ ] `tests/m2_check.sh`
-- [ ] `status` prints the telemetry block in the spec's layout
+- [x] `tests/m2_check.c`
+- [x] `status` prints the telemetry block in the spec's layout
 
 **Done when:** every M2 section (4C–D, 5C–E, 6, 9) demoed. Tag `m2`.
 

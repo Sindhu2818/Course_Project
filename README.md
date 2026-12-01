@@ -48,6 +48,7 @@ A fault-tolerant distributed compute cluster written in C over plain TCP and UDP
 │   └── display.c            # Prompt rendering, asynchronous [Event] printing, log streaming
 └── tests/
     ├── m1_check.c           # End-to-end Milestone 1 verification program in C
+    ├── m2_check.c           # End-to-end Milestone 2 & fault-injection verification program in C
     ├── logs_test.c          # Streaming logs & 64 KB ring buffer test in C (§6)
     ├── cancel_test.c        # Job cancellation & SUSPECTED/DEAD worker warnings test in C (§5C, §4C)
     ├── exec_test.c          # Unit test for worker job isolation, rlimits, and output capture
@@ -206,8 +207,9 @@ Every message on a TCP connection is a single length-prefixed frame in network b
 ## Running Tests
 
 ```text
-# Full Milestone 1 verification suite in C (builds, runs spec example sessions, and checks logs)
+# Full Milestone 1 & Milestone 2 verification suites in C
 make m1_check && ./m1_check
+make m2_check && ./m2_check
 
 # Streaming logs & 64 KB ring buffer test in C
 make logs_test && ./logs_test

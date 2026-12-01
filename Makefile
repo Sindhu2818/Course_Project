@@ -50,11 +50,15 @@ logs_test: tests/logs_test.o $(COMMON) | all
 cancel_test: tests/cancel_test.o $(COMMON) | all
 	$(CC) $(CFLAGS) -o $@ tests/cancel_test.o $(COMMON)
 
+# Milestone 2 end-to-end integration & fault-injection check in C: make m2_check && ./m2_check
+m2_check: tests/m2_check.o $(COMMON) | all
+	$(CC) $(CFLAGS) -o $@ tests/m2_check.o $(COMMON)
+
 %.o: %.c $(HDRS)
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 clean:
-	rm -f */*.o scheduler client fake_scheduler worker exec_test m1_check logs_test cancel_test $(PROGS)
+	rm -f */*.o scheduler client fake_scheduler worker exec_test m1_check logs_test cancel_test m2_check $(PROGS)
 	rm -rf tests/progs/*.dSYM *.dSYM   # macOS: -g on a one-step compile+link
 
 .PHONY: all progs clean

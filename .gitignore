@@ -13,6 +13,7 @@
 /tests/progs/checkpoint_counter
 /exec_test
 /m1_check
+/m2_check
 /logs_test
 /cancel_test
 __pycache__/
