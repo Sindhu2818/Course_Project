@@ -141,9 +141,9 @@ Shared live checklist: https://claude.ai/artifact/YTUXgqjBWGgbi6ojHjM3e1 (tick b
 - [x] Peak RAM for finished jobs; cpu% = `getloadavg` / cores × 100, capped
 
 **Sindhu**
-- [ ] Scheduler keeps a 64 KB ring buffer of output per job (§6)
-- [ ] `logs <id>` prints the buffer; `logs -f` subscribes and gets LOGS_DATA pushes
-- [ ] Ctrl+C in follow sends LOGS_STOP; print the `-- Job N finished --` footer
+- [x] Scheduler keeps a 64 KB ring buffer of output per job (§6)
+- [x] `logs <id>` prints the buffer; `logs -f` subscribes and gets LOGS_DATA pushes
+- [x] Ctrl+C in follow sends LOGS_STOP; print the `-- Job N finished --` footer
 
 **Done when:** `kill -STOP` a worker → SUSPECTED, then DEAD after about 6 s. A mem_leak job's RAM climbs in `status`.
 

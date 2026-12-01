@@ -29,6 +29,7 @@ A fault-tolerant distributed compute cluster written in C over plain TCP and UDP
 │   ├── jobs.c               # Job table, effective priority aging, state/decision logging (§4B, §7)
 │   ├── workers.c            # Worker table, resource accounting, worker state logging (§2B, §7)
 │   ├── pass.c               # Scheduling pass: order, match, choose, no-match (§4B, §4D)
+│   ├── logbuf.c             # 64 KB per-job output ring buffer and live `logs -f` streaming (§6)
 │   └── cache.c              # Binary loader, PATH command resolution, MSG_ASSIGN_JOB packer (§1, §13)
 ├── src_worker/
 │   ├── worker.h             # Worker configuration, stdin admin reader, job staging types
@@ -47,6 +48,7 @@ A fault-tolerant distributed compute cluster written in C over plain TCP and UDP
 │   └── display.c            # Prompt rendering, asynchronous [Event] printing, log streaming
 └── tests/
     ├── m1_check.c           # End-to-end Milestone 1 verification program in C
+    ├── logs_day5_test.c     # Day 5 streaming logs & 64 KB ring buffer test in C (§6)
     ├── exec_test.c          # Unit test for worker job isolation, rlimits, and output capture
     ├── sched_day2.py        # Protocol-level test suite for scheduler handlers, events, and queue cap
     ├── sched_day3.py        # Scheduling pass: FIFO/PRIORITY order, aging, choose, full-queue latency
@@ -205,6 +207,9 @@ Every message on a TCP connection is a single length-prefixed frame in network b
 ```text
 # Full Milestone 1 verification suite in C (builds, runs spec example sessions, and checks logs)
 make m1_check && ./m1_check
+
+# Day 5 streaming logs & 64 KB ring buffer test in C
+make logs_day5_test && ./logs_day5_test
 
 # Worker isolation and rlimits unit test in C
 make exec_test && ./exec_test

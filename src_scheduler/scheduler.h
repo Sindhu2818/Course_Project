@@ -28,6 +28,7 @@
 #define FIRST_JOB_ID         1
 #define HASH_HEX_LEN         64       /* SHA-256 hex digest (§13) */
 #define REASON_LEN           160
+#define LOG_RING_CAP         (64u * 1024u) /* §6 per-job 64 KB output ring buffer */
 
 typedef enum { ALGO_FIFO, ALGO_PRIORITY } sched_algo_t;
 
@@ -145,6 +146,7 @@ job_t *job_find(int id);                        /* NULL if no such job */
 int    jobs_count(void);                        /* total jobs ever created */
 int    jobs_queued_count(void);                 /* jobs counted against MAX_QUEUED_JOBS */
 int    job_effective_prio(const job_t *j, long now);
+int    job_state_is_terminal(job_state_t s);
 void   job_set_state(job_t *j, job_state_t s);
 void   log_job_state_change(const job_t *j, job_state_t from, job_state_t to, const char *detail);
 void   log_sched_decision(const job_t *j, const worker_t *chosen,
@@ -203,6 +205,15 @@ int     conn_flush(conn_t *c);                  /* write what the kernel takes n
 int     conn_read(conn_t *c, void (*on_msg)(conn_t *c, uint16_t type, char *payload, uint32_t len));
 void    conn_reap(void (*on_close)(conn_t *c)); /* destroy dead / flushed-and-closing conns */
 void    conns_free_all(void);
+
+/* logbuf.c: per-job 64 KB output ring buffer and `logs -f` subscriptions (§6) */
+void logbuf_append(job_t *j, const char *data, size_t len);
+void logbuf_send_snapshot(const struct logbuf *lb, conn_t *c);
+int  logbuf_subscribe(job_t *j, int conn_id);
+void logbuf_unsubscribe(job_t *j, int conn_id);
+void logbuf_unsubscribe_conn(int conn_id);
+void logbuf_finish(job_t *j);
+void logbuf_free(struct logbuf *lb);
 
 /* handlers.c: message dispatch (§3, §4A, §2B) */
 void handle_msg(conn_t *c, uint16_t type, char *payload, uint32_t len);

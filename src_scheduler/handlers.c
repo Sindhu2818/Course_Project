@@ -449,6 +449,76 @@ static void on_job_done(conn_t *c, char *payload) {
     g_pass_wanted = 1;                      /* §4A: a job finished */
 }
 
+/* "<job_id>\n<raw bytes>" (§5B, §6) */
+static void on_job_output(conn_t *c, char *payload, uint32_t len) {
+    char *nl = memchr(payload, '\n', len);
+    if (!nl) {
+        log_line(TAG, "Malformed JOB_OUTPUT from Worker %d", c->worker_id);
+        return;
+    }
+    *nl = '\0';
+    int id = -1;
+    if (parse_int(payload, 1, INT_MAX, &id) < 0) {
+        log_line(TAG, "Malformed job id in JOB_OUTPUT from Worker %d", c->worker_id);
+        return;
+    }
+    job_t *j = job_find(id);
+    if (!j || j->state != JOB_RUNNING || j->worker_id != c->worker_id) {
+        return;     /* ignore stale output from an old or finished run */
+    }
+    size_t hdr_len = (size_t)(nl - payload) + 1;
+    size_t data_len = len > hdr_len ? (size_t)len - hdr_len : 0;
+    if (data_len > 0) {
+        logbuf_append(j, payload + hdr_len, data_len);
+    }
+}
+
+/* "<job_id> <follow 0|1>" (§6) */
+static void on_logs_req(conn_t *c, char *payload) {
+    int id = -1, follow = 0;
+    char extra;
+    if (sscanf(payload, "%d %d %c", &id, &follow, &extra) != 2 || id < 1 ||
+        (follow != 0 && follow != 1)) {
+        conn_sendf(c, MSG_ERROR, "Usage: logs <job_id> [-f]");
+        return;
+    }
+    job_t *j = job_find(id);
+    if (!j) {
+        conn_sendf(c, MSG_ERROR, "Job %d does not exist", id);
+        return;
+    }
+
+    logbuf_unsubscribe_conn(c->id);
+    logbuf_send_snapshot(j->log, c);
+
+    if (!follow) {
+        conn_sendf(c, MSG_LOGS_END, "%d 0", j->id);
+        log_line(TAG, "Client '%s' requested Job %d logs", c->user, j->id);
+        return;
+    }
+
+    log_line(TAG, "Client '%s' following Job %d logs", c->user, j->id);
+    if (job_state_is_terminal(j->state)) {
+        conn_sendf(c, MSG_LOGS_END, "%d 1", j->id);
+        return;
+    }
+    if (logbuf_subscribe(j, c->id) < 0) {
+        conn_sendf(c, MSG_ERROR, "Scheduler out of memory");
+    }
+}
+
+/* "<job_id>" (§6): client pressed Ctrl+C while following */
+static void on_logs_stop(conn_t *c, char *payload) {
+    int id = -1;
+    if (parse_int(payload, 1, INT_MAX, &id) == 0) {
+        job_t *j = job_find(id);
+        if (j) logbuf_unsubscribe(j, c->id);
+        log_line(TAG, "Client '%s' stopped following Job %d logs", c->user, id);
+    } else {
+        logbuf_unsubscribe_conn(c->id);
+    }
+}
+
 /* ------------------------------------------------------------------ dispatch */
 
 static int is_client_request(uint16_t t) {
@@ -469,8 +539,8 @@ void handle_msg(conn_t *c, uint16_t type, char *payload, uint32_t len) {
         case MSG_NODES_REQ:  on_nodes(c); return;
         case MSG_STATUS_REQ: on_status(c, payload); return;
         case MSG_SUBMIT:     on_submit(c, payload); return;
-        case MSG_LOGS_STOP:  return;        /* no reply expected; logs arrive with §6 */
-        case MSG_LOGS_REQ:   conn_sendf(c, MSG_ERROR, "logs is not available yet"); return;
+        case MSG_LOGS_REQ:   on_logs_req(c, payload); return;
+        case MSG_LOGS_STOP:  on_logs_stop(c, payload); return;
         case MSG_CANCEL_REQ: conn_sendf(c, MSG_ERROR, "cancel is not available yet"); return;
         default:
             if (is_client_request(type)) conn_sendf(c, MSG_ERROR, "Command not available yet");
@@ -483,7 +553,7 @@ void handle_msg(conn_t *c, uint16_t type, char *payload, uint32_t len) {
     switch (type) {
     case MSG_HEARTBEAT:  on_heartbeat(c, payload); return;
     case MSG_JOB_DONE:   on_job_done(c, payload); return;
-    case MSG_JOB_OUTPUT:                    /* §5B / §6 */
+    case MSG_JOB_OUTPUT: on_job_output(c, payload, len); return;
     case MSG_DRAIN:                         /* §9 */
     case MSG_CACHE_HAVE:                    /* §13 */
     case MSG_CACHE_MISS:
@@ -498,6 +568,7 @@ void handle_msg(conn_t *c, uint16_t type, char *payload, uint32_t len) {
 void handle_close(conn_t *c) {
     if (c->kind == CONN_CLIENT) {
         log_line(TAG, "Client '%s' disconnected", c->user);
+        logbuf_unsubscribe_conn(c->id);
         for (int id = FIRST_JOB_ID; id < FIRST_JOB_ID + jobs_count(); id++) {
             job_t *j = job_find(id);
             if (j->owner_conn == c->id) j->owner_conn = -1;

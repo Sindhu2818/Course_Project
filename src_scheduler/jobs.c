@@ -56,6 +56,11 @@ int job_effective_prio(const job_t *j, long now) {
     return p < 1 ? 1 : p;
 }
 
+int job_state_is_terminal(job_state_t s) {
+    return s == JOB_COMPLETED || s == JOB_FAILED ||
+           s == JOB_CANCELLED || s == JOB_FAILED_PERMANENT;
+}
+
 /* Every state change goes through here so the queue count stays right.
  * Logging and events are added by the caller (§7). */
 void job_set_state(job_t *j, job_state_t s) {
@@ -63,6 +68,7 @@ void job_set_state(job_t *j, job_state_t s) {
     if (counts_against_queue(s))        nqueued++;
     if (s == JOB_QUEUED && j->state != JOB_QUEUED) j->queued_since_ms = now_ms();
     j->state = s;
+    if (job_state_is_terminal(s)) logbuf_finish(j);
 }
 
 /* §7: log every job state transition through log_line(). */
@@ -101,7 +107,7 @@ void jobs_free_all(void) {
     for (int i = 0; i < njobs; i++) {
         free(jobs[i]->deps);
         free(jobs[i]->ckpt_data);
-        /* jobs[i]->log is owned by logbuf.c once it exists */
+        logbuf_free(jobs[i]->log);
         free(jobs[i]);
     }
     free(jobs);

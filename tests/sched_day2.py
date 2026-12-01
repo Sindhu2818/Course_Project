@@ -135,7 +135,8 @@ def run():
                           ("cores=1 ram=1 time=1 prio=1", "no newline")]:
         r = c.ask("SUBMIT", payload)
         check(r[0] == "SUBMIT_REJECT", "rejects %s (%s)" % (what, r[1]))
-    check(c.ask("LOGS_REQ", "1 0")[0] == "ERROR", "unbuilt command still gets a reply")
+    check(c.ask("LOGS_REQ", "99 0")[0] == "ERROR", "logs of unknown job is an error")
+    check(c.ask("CRONS_REQ")[0] == "ERROR", "unbuilt command still gets a reply")
 
     print("non-blocking")
     stall = Peer(); stall.s.sendall(b"\x00\x00")            # half a header, then silence

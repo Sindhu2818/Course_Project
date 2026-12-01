@@ -125,20 +125,31 @@ static int need_job_id(char *rest, int *id, const char *cmd_name) {
 
 static cmd_result_t do_logs(client_t *c, char *rest) {
     char *save = NULL;
-    char *tok = strtok_r(rest, WS_DELIMS, &save);
-    int id;
-    if (!tok || parse_int(tok, 1, INT_MAX, &id) < 0) {
+    char *t1 = strtok_r(rest, WS_DELIMS, &save);
+    char *t2 = strtok_r(NULL, WS_DELIMS, &save);
+    if (!t1 || strtok_r(NULL, WS_DELIMS, &save) != NULL) {
         printf("[Client] Usage: logs <job_id> [-f]\n");
         return CMD_LOCAL;
     }
-    char *opt = strtok_r(NULL, WS_DELIMS, &save);
-    int follow = 0;
-    if (opt) {
-        if (strcmp(opt, "-f") != 0 || strtok_r(NULL, WS_DELIMS, &save) != NULL) {
+    int id = -1, follow = 0;
+    if (!strcmp(t1, "-f")) {
+        if (!t2 || parse_int(t2, 1, INT_MAX, &id) < 0) {
             printf("[Client] Usage: logs <job_id> [-f]\n");
             return CMD_LOCAL;
         }
         follow = 1;
+    } else {
+        if (parse_int(t1, 1, INT_MAX, &id) < 0) {
+            printf("[Client] Usage: logs <job_id> [-f]\n");
+            return CMD_LOCAL;
+        }
+        if (t2) {
+            if (strcmp(t2, "-f") != 0) {
+                printf("[Client] Usage: logs <job_id> [-f]\n");
+                return CMD_LOCAL;
+            }
+            follow = 1;
+        }
     }
     char payload[48];
     snprintf(payload, sizeof payload, "%d %d", id, follow);
