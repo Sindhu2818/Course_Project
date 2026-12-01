@@ -3,6 +3,7 @@
  * Worker N lives at index N - FIRST_WORKER_ID. */
 #include "scheduler.h"
 #include "log.h"
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -89,6 +90,29 @@ void worker_set_state(worker_t *w, worker_state_t s, const char *reason) {
     }
 }
 
+/* §3: warn every active client session whose user owns a job currently RUNNING on w. */
+void worker_notify_job_owners(const worker_t *w, const char *fmt, ...) {
+    if (!w) return;
+    char text[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(text, sizeof text, fmt, ap);
+    va_end(ap);
+
+    for (int i = 0; i < conn_count(); i++) {
+        conn_t *c = conn_at(i);
+        if (c->kind != CONN_CLIENT) continue;
+        for (int id = FIRST_JOB_ID; id < FIRST_JOB_ID + jobs_count(); id++) {
+            const job_t *j = job_find(id);
+            if (j && j->state == JOB_RUNNING && j->worker_id == w->id &&
+                !strcmp(j->owner, c->user)) {
+                conn_sendf(c, MSG_EVENT, "%s", text);
+                break;  /* send once per client session even if it has several jobs on w */
+            }
+        }
+    }
+}
+
 /* §4C: a worker is DEAD, so every job RUNNING on it is LOST. Each loss costs an
  * attempt: below MAX_ATTEMPTS the job goes back to QUEUED (it keeps its place
  * in FIFO order and its priority, and re-queueing bypasses MAX_QUEUED_JOBS
@@ -139,11 +163,13 @@ void workers_check_heartbeats(long now) {
             char why[64];
             snprintf(why, sizeof why, "%d heartbeats missed", w->missed_hb);
             worker_set_state(w, WORKER_DEAD, why);
+            worker_notify_job_owners(w, "WARNING: Worker %d DEAD.", w->id);
             worker_rescue_jobs(w);
             conn_t *c = conn_find(w->conn);
             if (c) c->dead = 1;
         } else if (w->missed_hb >= SUSPECT_AFTER_MISSES && w->state == WORKER_ALIVE) {
             worker_set_state(w, WORKER_SUSPECTED, "heartbeat missed");
+            worker_notify_job_owners(w, "WARNING: Worker %d SUSPECTED (missed heartbeat).", w->id);
         }
     }
 }

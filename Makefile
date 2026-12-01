@@ -42,15 +42,19 @@ tests/exec_test.o: tests/exec_test.c $(HDRS)
 m1_check: tests/m1_check.o $(COMMON) | all
 	$(CC) $(CFLAGS) -o $@ tests/m1_check.o $(COMMON)
 
-# Day 5 streaming logs (§6) test in C: make logs_day5_test && ./logs_day5_test
-logs_day5_test: tests/logs_day5_test.o $(COMMON) | all
-	$(CC) $(CFLAGS) -o $@ tests/logs_day5_test.o $(COMMON)
+# Streaming logs (§6) test in C: make logs_test && ./logs_test
+logs_test: tests/logs_test.o $(COMMON) | all
+	$(CC) $(CFLAGS) -o $@ tests/logs_test.o $(COMMON)
+
+# Cancellation (§5C) & worker warnings (§3, §4C) test in C: make cancel_test && ./cancel_test
+cancel_test: tests/cancel_test.o $(COMMON) | all
+	$(CC) $(CFLAGS) -o $@ tests/cancel_test.o $(COMMON)
 
 %.o: %.c $(HDRS)
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 clean:
-	rm -f */*.o scheduler client fake_scheduler worker exec_test m1_check logs_day5_test $(PROGS)
+	rm -f */*.o scheduler client fake_scheduler worker exec_test m1_check logs_test cancel_test $(PROGS)
 	rm -rf tests/progs/*.dSYM *.dSYM   # macOS: -g on a one-step compile+link
 
 .PHONY: all progs clean

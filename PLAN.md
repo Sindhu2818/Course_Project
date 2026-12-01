@@ -161,9 +161,9 @@ Shared live checklist: https://claude.ai/artifact/YTUXgqjBWGgbi6ojHjM3e1 (tick b
 - [x] Drain via the stdin `drain` command or SIGINT → DRAIN msg, finish jobs, exit (§9)
 
 **Sindhu**
-- [ ] Cancel: QUEUED removed; RUNNING → worker SIGKILL + `waitpid`; WAITING cancelled (§5C)
-- [ ] Resources returned; event "RUNNING -> CANCELLED (requested by X)"
-- [ ] Warn the owner when their job's worker turns SUSPECTED or DEAD (§3)
+- [x] Cancel: QUEUED removed; RUNNING → worker SIGKILL + `waitpid`; WAITING cancelled (§5C)
+- [x] Resources returned; event "RUNNING -> CANCELLED (requested by X)"
+- [x] Warn the owner when their job's worker turns SUSPECTED or DEAD (§3)
 
 **Done when:** the §4C example session reproduces line for line on two workers.
 

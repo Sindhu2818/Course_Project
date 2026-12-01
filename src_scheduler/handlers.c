@@ -404,6 +404,16 @@ static void on_job_done(conn_t *c, char *payload) {
 
     if (j->state == JOB_RUNNING && j->worker_id == c->worker_id) {
         if (w) worker_release(w, j);
+    } else if (j->state == JOB_CANCELLED && j->worker_id == c->worker_id) {
+        /* Worker reaped a job we just cancelled: record final telemetry only. */
+        j->exit_code = exit_code;
+        j->term_signal = term_signal;
+        if (peak_rss_kb > j->peak_rss_kb) j->peak_rss_kb = peak_rss_kb;
+        if (peak_rss_kb > 0) j->rss_kb = peak_rss_kb;
+        if (cpu_ms >= 0) j->cpu_ms = cpu_ms;
+        if (faults >= 0) j->page_faults = faults;
+        j->have_telemetry = 1;
+        return;
     } else {
         log_line(TAG, "Ignoring stale JOB_DONE for Job %d from Worker %d (state %s, assigned %d)",
                  j->id, c->worker_id, job_state_name(j->state), j->worker_id);
@@ -463,7 +473,8 @@ static void on_job_output(conn_t *c, char *payload, uint32_t len) {
         return;
     }
     job_t *j = job_find(id);
-    if (!j || j->state != JOB_RUNNING || j->worker_id != c->worker_id) {
+    if (!j || (j->state != JOB_RUNNING && j->state != JOB_CANCELLED) ||
+        j->worker_id != c->worker_id) {
         return;     /* ignore stale output from an old or finished run */
     }
     size_t hdr_len = (size_t)(nl - payload) + 1;
@@ -519,6 +530,52 @@ static void on_logs_stop(conn_t *c, char *payload) {
     }
 }
 
+/* "<job_id>" (§5C): cancel a QUEUED, WAITING, or RUNNING job. */
+static void on_cancel(conn_t *c, char *payload) {
+    int id = -1;
+    if (parse_int(payload, 1, INT_MAX, &id) < 0) {
+        conn_sendf(c, MSG_ERROR, "Usage: cancel <job_id>");
+        return;
+    }
+    job_t *j = job_find(id);
+    if (!j) {
+        conn_sendf(c, MSG_ERROR, "Job %d does not exist", id);
+        return;
+    }
+    if (job_state_is_terminal(j->state)) {
+        conn_sendf(c, MSG_ERROR, "Job %d cannot be cancelled (already %s)",
+                   j->id, job_state_name(j->state));
+        return;
+    }
+
+    job_state_t prev = j->state;
+    snprintf(j->reason, sizeof j->reason, "Cancelled by %s", c->user);
+    j->end_ms = now_ms();
+
+    if (prev == JOB_RUNNING) {
+        worker_t *w = worker_find(j->worker_id);
+        if (w) {
+            conn_t *wc = conn_find(w->conn);
+            if (wc) conn_sendf(wc, MSG_CANCEL_JOB, "%d Cancelled by %s", j->id, c->user);
+            worker_release(w, j);
+        }
+        job_set_state(j, JOB_CANCELLED);
+        char detail[96];
+        snprintf(detail, sizeof detail, "kill sent, requested by %s", c->user);
+        log_job_state_change(j, prev, JOB_CANCELLED, detail);
+    } else {
+        job_set_state(j, JOB_CANCELLED);
+        char detail[96];
+        snprintf(detail, sizeof detail, "requested by %s", c->user);
+        log_job_state_change(j, prev, JOB_CANCELLED, detail);
+    }
+
+    g_pass_wanted = 1;
+    conn_sendf(c, MSG_CANCEL_RESP, "[Client] Job %d cancelled.", j->id);
+    notify_owner(j, "Job %d %s -> CANCELLED (requested by %s).",
+                 j->id, job_state_name(prev), c->user);
+}
+
 /* ------------------------------------------------------------------ dispatch */
 
 static int is_client_request(uint16_t t) {
@@ -541,7 +598,7 @@ void handle_msg(conn_t *c, uint16_t type, char *payload, uint32_t len) {
         case MSG_SUBMIT:     on_submit(c, payload); return;
         case MSG_LOGS_REQ:   on_logs_req(c, payload); return;
         case MSG_LOGS_STOP:  on_logs_stop(c, payload); return;
-        case MSG_CANCEL_REQ: conn_sendf(c, MSG_ERROR, "cancel is not available yet"); return;
+        case MSG_CANCEL_REQ: on_cancel(c, payload); return;
         default:
             if (is_client_request(type)) conn_sendf(c, MSG_ERROR, "Command not available yet");
             else conn_sendf(c, MSG_ERROR, "Unexpected message type %u from a client", type);
@@ -577,6 +634,7 @@ void handle_close(conn_t *c) {
         worker_t *w = worker_find(c->worker_id);
         if (w && w->state != WORKER_DEAD) {
             worker_set_state(w, WORKER_DEAD, "connection lost");
+            worker_notify_job_owners(w, "WARNING: Worker %d DEAD.", w->id);
             worker_rescue_jobs(w);
         }
         if (w) w->conn = -1;

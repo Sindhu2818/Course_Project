@@ -1,4 +1,4 @@
-/* Day 5 / Section 6 Streaming Logs test suite in C.
+/* Streaming logs and 64 KB ring buffer test suite in C (§6).
  *
  * Verifies:
  *   1. 64 KB per-job ring buffer wrap-around (100 KB written -> exact last 64 KB kept).
@@ -10,7 +10,7 @@
  *   5. `logs <id> -f` on an already-finished job and `logs` on an unknown job ID.
  *
  * Build and run:
- *   make logs_day5_test && ./logs_day5_test
+ *   make logs_test && ./logs_test
  */
 #define _XOPEN_SOURCE 700
 #define _DEFAULT_SOURCE
@@ -427,10 +427,10 @@ int main(void) {
 
     printf("\n");
     if (g_fail == 0) {
-        printf("DAY 5 STREAMING LOGS PASSED (%d checks succeeded)\n", g_pass);
+        printf("STREAMING LOGS TEST PASSED (%d checks succeeded)\n", g_pass);
         return 0;
     } else {
-        printf("DAY 5 STREAMING LOGS FAILED (%d failed, %d passed)\n", g_fail, g_pass);
+        printf("STREAMING LOGS TEST FAILED (%d failed, %d passed)\n", g_fail, g_pass);
         return 1;
     }
 }

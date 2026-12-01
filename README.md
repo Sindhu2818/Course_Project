@@ -48,7 +48,8 @@ A fault-tolerant distributed compute cluster written in C over plain TCP and UDP
 │   └── display.c            # Prompt rendering, asynchronous [Event] printing, log streaming
 └── tests/
     ├── m1_check.c           # End-to-end Milestone 1 verification program in C
-    ├── logs_day5_test.c     # Day 5 streaming logs & 64 KB ring buffer test in C (§6)
+    ├── logs_test.c          # Streaming logs & 64 KB ring buffer test in C (§6)
+    ├── cancel_test.c        # Job cancellation & SUSPECTED/DEAD worker warnings test in C (§5C, §4C)
     ├── exec_test.c          # Unit test for worker job isolation, rlimits, and output capture
     ├── sched_day2.py        # Protocol-level test suite for scheduler handlers, events, and queue cap
     ├── sched_day3.py        # Scheduling pass: FIFO/PRIORITY order, aging, choose, full-queue latency
@@ -208,8 +209,11 @@ Every message on a TCP connection is a single length-prefixed frame in network b
 # Full Milestone 1 verification suite in C (builds, runs spec example sessions, and checks logs)
 make m1_check && ./m1_check
 
-# Day 5 streaming logs & 64 KB ring buffer test in C
-make logs_day5_test && ./logs_day5_test
+# Streaming logs & 64 KB ring buffer test in C
+make logs_test && ./logs_test
+
+# Job cancellation & worker SUSPECTED/DEAD warning test in C
+make cancel_test && ./cancel_test
 
 # Worker isolation and rlimits unit test in C
 make exec_test && ./exec_test

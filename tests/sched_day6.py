@@ -24,6 +24,8 @@ def retry_chain():
             ev = c.recv()[1]
             check("RUNNING on Worker %d" % w.id in ev and (n == 1 or "attempt %d" % n in ev), "event: %s" % ev)
             w.close(); time.sleep(0.4)
+            warn = c.recv()[1]
+            check(warn == "WARNING: Worker %d DEAD." % w.id, "event: %s" % warn)
             ev = c.recv()[1]
             if n < 3:
                 check("LOST" in ev and "re-queued" in ev, "event: %s" % ev)
@@ -66,6 +68,7 @@ def bypass_cap():
             submit(c, "cores=1 ram=100 time=60 prio=2")
         check(c.ask("SUBMIT", "cores=1 ram=100 time=60 prio=2\nls") == ("SUBMIT_REJECT", "QUEUE_FULL"), "queue is full")
         w.close(); time.sleep(0.5)
+        check(c.recv()[1] == "WARNING: Worker %d DEAD." % w.id, "owner is warned the worker is DEAD")
         check("re-queued" in c.recv()[1], "owner is told the job was re-queued")
         check("Status: QUEUED" in status(c, j), "the rescued job is QUEUED although the queue was full")
     finally:
