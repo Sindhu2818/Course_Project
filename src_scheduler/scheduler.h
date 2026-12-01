@@ -59,6 +59,7 @@ typedef struct job {
     int          worker_id;           /* 0 = not assigned */
     int          attempts;            /* worker-death retries used (§4C) */
     int          exclude_worker;      /* skip this worker if another qualifies (§14), 0 = none */
+    int          hash_tried;          /* bin_hash was computed for the §13 tiebreak (or cannot be) */
     int          nomatch_logged;      /* "waiting: no worker" already logged since it last changed */
 
     /* outcome (§5E) */
@@ -246,6 +247,7 @@ int  sched_find_in_path(const char *cmd, char *resolved_out, size_t cap);
 int  sched_load_binary(job_t *j, void **data_out, size_t *len_out);
 int  sched_send_assign_job(worker_t *w, const job_t *j, const void *bin_data, size_t bin_len);
 int  sched_assign_job(worker_t *w, job_t *j);
+int  sched_hash_binary(job_t *j);               /* fills j->bin_hash once; 1 if the job has a hash */
 void sched_on_cache_miss(worker_t *w, int job_id, const char *hash);   /* §13: resend the full file */
 
 #endif

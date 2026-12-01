@@ -23,6 +23,48 @@ def until(c, kind, limit=10):
         if t == kind: return p.decode(errors="replace")
     raise TimeoutError(kind)
 
+def lru():
+    """A, B, A, C against a 2 MB cache: B is the least recently used, so B goes."""
+    print("lru")
+    data = open(PROG, "rb").read()
+    bins = {n: data + bytes([ord(n)]) * (1_000_000 - len(data)) for n in "ABC"}
+    hs = {n: hashlib.sha256(b).hexdigest() for n, b in bins.items()}
+    cache = tempfile.mkdtemp(prefix="osn_cache_test_")
+    os.environ["OSN_CACHE_DIR"] = cache
+    os.environ["OSN_CACHE_SIZE_MB"] = "2"
+    w, c = w6.start_worker()
+    try:
+        c.s.settimeout(10)
+        until(c, "CACHE_HAVE")
+        def run(jid, n, cached=0):
+            c.send("ASSIGN_JOB", header(jid, hs[n], cached).encode() + (b"" if cached else bins[n]))
+            if not cached: have = until(c, "CACHE_HAVE").split()
+            else: have = None
+            check("state=COMPLETED" in until(c, "JOB_DONE"), "job %d (%s) ran" % (jid, n))
+            return have
+        have = run(1, "A"); have = run(2, "B")
+        check(sorted(have) == sorted([hs["A"], hs["B"]]), "A and B fit in 2 MB")
+        run(3, "A", cached=1)
+        have = run(4, "C")
+        check(sorted(have) == sorted([hs["A"], hs["C"]]), "C evicts B, the least recently used; remaining hashes reported")
+        check(os.path.exists(os.path.join(cache, hs["A"])) and os.path.exists(os.path.join(cache, hs["C"]))
+              and not os.path.exists(os.path.join(cache, hs["B"])), "B is gone from disk, A and C stay")
+    except Exception as ex:
+        check(False, "lru crashed: %r" % ex)
+    finally:
+        w.kill(); w.wait()
+    # restart: rescan finds what is left and reports it
+    w, c = w6.start_worker()
+    try:
+        c.s.settimeout(10)
+        check(sorted(until(c, "CACHE_HAVE").split()) == sorted([hs["A"], hs["C"]]), "restart rescans the cache and reports A and C")
+    except Exception as ex:
+        check(False, "rescan crashed: %r" % ex)
+    finally:
+        w.kill(); w.wait()
+        shutil.rmtree(cache, ignore_errors=True)
+        os.environ.pop("OSN_CACHE_SIZE_MB", None)
+
 def main():
     os.chdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
     data = open(PROG, "rb").read()
@@ -56,6 +98,7 @@ def main():
     finally:
         w.kill(); w.wait()
         shutil.rmtree(cache, ignore_errors=True)
+    lru()
     print("\n%s" % ("ALL PASSED" if base.failures == 0 else "%d FAILED" % base.failures))
     sys.exit(1 if base.failures else 0)
 

@@ -9,6 +9,7 @@
 #include "log.h"
 #include "sha256.h"
 #include <dirent.h>
+#include <sys/time.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -43,12 +44,106 @@ static int write_all_fd(int fd, const void *buf, size_t len) {
 
 static char g_cache_dir[PATH_MAX];
 static int  g_cache_on;
+static long long g_cache_limit;         /* bytes (OSN_CACHE_SIZE_MB, default 512) */
+
+/* LRU bookkeeping: every cached file with its size and a use counter. Files are
+ * also touched on disk so the order survives a restart (§13). */
+typedef struct { char hash[SHA256_HEX_LEN + 1]; long long size; long long mtime; unsigned long seq; } centry_t;
+static centry_t *g_ent;
+static int g_nent, g_ent_cap;
+static unsigned long g_seq;
 
 static int is_hash(const char *s) {
     return strlen(s) == SHA256_HEX_LEN && strspn(s, "0123456789abcdef") == SHA256_HEX_LEN;
 }
 
 const char *worker_cache_dir(void) { return g_cache_dir; }
+
+long long worker_cache_limit_bytes(void) { return g_cache_limit; }
+
+static int cmp_mtime(const void *a, const void *b) {
+    const centry_t *x = a, *y = b;
+    if (x->mtime != y->mtime) return x->mtime < y->mtime ? -1 : 1;
+    return strcmp(x->hash, y->hash);
+}
+
+static int cache_path(const char *hash, char *out, size_t cap);
+
+static centry_t *ent_find(const char *hash) {
+    for (int i = 0; i < g_nent; i++)
+        if (!strcmp(g_ent[i].hash, hash)) return &g_ent[i];
+    return NULL;
+}
+
+static centry_t *ent_add(const char *hash, long long size) {
+    centry_t *e = ent_find(hash);
+    if (!e) {
+        if (g_nent == g_ent_cap) {
+            int ncap = g_ent_cap ? g_ent_cap * 2 : 32;
+            centry_t *n = realloc(g_ent, (size_t)ncap * sizeof *n);
+            if (!n) return NULL;
+            g_ent = n;
+            g_ent_cap = ncap;
+        }
+        e = &g_ent[g_nent++];
+        snprintf(e->hash, sizeof e->hash, "%s", hash);
+    }
+    e->size = size;
+    e->seq = ++g_seq;
+    return e;
+}
+
+/* Rescan the directory after a restart: oldest mtime becomes least recently used. */
+static void cache_rescan(void) {
+    g_nent = 0;
+    DIR *d = opendir(g_cache_dir);
+    if (!d) return;
+    struct dirent *de;
+    while ((de = readdir(d))) {
+        if (!is_hash(de->d_name)) continue;
+        char p[PATH_MAX];
+        struct stat st;
+        if (snprintf(p, sizeof p, "%s/%s", g_cache_dir, de->d_name) >= (int)sizeof p) continue;
+        if (stat(p, &st) < 0 || !S_ISREG(st.st_mode)) continue;
+        centry_t *e = ent_add(de->d_name, st.st_size);
+        if (e) e->mtime = (long long)st.st_mtime;
+    }
+    closedir(d);
+    qsort(g_ent, (size_t)g_nent, sizeof *g_ent, cmp_mtime);
+    for (int i = 0; i < g_nent; i++) g_ent[i].seq = ++g_seq;
+}
+
+static void cache_touch(const char *hash) {
+    centry_t *e = ent_find(hash);
+    if (e) e->seq = ++g_seq;
+    char p[PATH_MAX];
+    if (cache_path(hash, p, sizeof p) == 0) (void)utimes(p, NULL);
+}
+
+/* Evict least recently used binaries until the cache fits its limit. Never the
+ * newest one (keep) and never one a running job came from. Returns how many went. */
+static int cache_evict(const char *keep) {
+    int evicted = 0;
+    for (;;) {
+        long long total = 0;
+        for (int i = 0; i < g_nent; i++) total += g_ent[i].size;
+        if (total <= g_cache_limit) break;
+        centry_t *victim = NULL;
+        for (int i = 0; i < g_nent; i++) {
+            centry_t *e = &g_ent[i];
+            if (!strcmp(e->hash, keep) || monitor_hash_in_use(e->hash)) continue;
+            if (!victim || e->seq < victim->seq) victim = e;
+        }
+        if (!victim) break;             /* everything left is protected */
+        char p[PATH_MAX];
+        if (cache_path(victim->hash, p, sizeof p) == 0) unlink(p);
+        log_line(WORKER_TAG, "Cache over its %lld MB limit (%lld bytes): evicted %.8s (%lld bytes).",
+                 g_cache_limit >> 20, total, victim->hash, victim->size);
+        *victim = g_ent[--g_nent];
+        evicted++;
+    }
+    return evicted;
+}
 
 int worker_cache_init(void) {
     const char *env = getenv(CACHE_DIR_ENV);
@@ -59,7 +154,18 @@ int worker_cache_init(void) {
                  g_cache_dir, strerror(errno));
         return -1;
     }
+    long mb = CACHE_DEFAULT_MB;
+    const char *sz = getenv(CACHE_SIZE_ENV);
+    if (sz && *sz) {
+        char *end;
+        long v = strtol(sz, &end, 10);
+        if (*end || v < 1) log_line(WORKER_TAG, "WARNING: bad %s='%s', using %d MB.", CACHE_SIZE_ENV, sz, CACHE_DEFAULT_MB);
+        else mb = v;
+    }
+    g_cache_limit = (long long)mb << 20;
     g_cache_on = 1;
+    cache_rescan();
+    cache_evict("");                    /* a smaller limit than last run */
     return 0;
 }
 
@@ -94,8 +200,9 @@ char *worker_cache_hash_list(void) {
 
 /* Write data to dest atomically (temp file + rename). */
 static int write_file(const char *dest, const void *data, size_t len, mode_t mode) {
-    char tmp[PATH_MAX + 16];
-    snprintf(tmp, sizeof tmp, "%s.tmp%d", dest, (int)getpid());
+    char tmp[PATH_MAX + 32];
+    int tn = snprintf(tmp, sizeof tmp, "%s.tmp%d", dest, (int)getpid());
+    if (tn < 0 || (size_t)tn >= sizeof tmp) return -1;
     int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, mode);
     if (fd < 0) return -1;
     if (write_all_fd(fd, data, len) < 0 || fchmod(fd, mode) < 0 || close(fd) < 0) {
@@ -115,11 +222,14 @@ static void cache_store(const worker_job_spec_t *spec) {
         log_line(WORKER_TAG, "Job %d: binary hash %.8s does not match its contents, not caching.", spec->id, spec->hash);
         return;
     }
-    if (worker_cache_has(spec->hash)) return;
+    if (worker_cache_has(spec->hash)) { cache_touch(spec->hash); return; }
     if (write_file(p, spec->bin_data, spec->bin_len, 0644) < 0)
         log_line(WORKER_TAG, "Job %d: could not cache the binary: %s", spec->id, strerror(errno));
-    else
+    else {
         log_line(WORKER_TAG, "Job %d: cached %s as %.8s (%zu bytes).", spec->id, spec->cmd, spec->hash, spec->bin_len);
+        ent_add(spec->hash, (long long)spec->bin_len);
+        cache_evict(spec->hash);
+    }
 }
 
 int worker_parse_assign_job(const msg_t *m, worker_job_spec_t *out) {
@@ -195,6 +305,7 @@ int worker_stage_job_binary(worker_job_spec_t *spec) {
             rmdir(spec->job_dir);
             return WORKER_STAGE_MISS;
         }
+        cache_touch(spec->hash);
         log_line(WORKER_TAG, "Job %d: using cached binary %.8s.", spec->id, spec->hash);
     } else if (spec->bin_data && spec->bin_len > 0 && spec->hash[0] && strcmp(spec->hash, "-")) {
         cache_store(spec);

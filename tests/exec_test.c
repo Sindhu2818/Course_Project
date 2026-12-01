@@ -127,6 +127,9 @@ static int run_job(int id, const char *cmd, int path_cmd, int ram, int time_s, c
 
 static int exited(int st, int code) { return WIFEXITED(st) && WEXITSTATUS(st) == code; }
 
+/* cache.c asks the worker's monitor which binaries are in use; no jobs run here. */
+int monitor_hash_in_use(const char *hash) { (void)hash; return 0; }
+
 int main(void) {
     if (exec_init() < 0) return 2;
     int root = exec_is_root();

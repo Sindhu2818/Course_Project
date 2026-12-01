@@ -213,10 +213,10 @@ Shared live checklist: https://claude.ai/artifact/YTUXgqjBWGgbi6ojHjM3e1 (tick b
 - [x] Audit the whole pass against "Order of Scheduling Decisions" (p.18)
 
 **Pavan**
-- [ ] LRU eviction with `OSN_CACHE_SIZE_MB` (default 512); never evict the newest or in-use binary
-- [ ] Report remaining hashes after eviction; rescan the cache on restart
-- [ ] Tiebreak order idle > cached > cpu% > jobs, logging the reason (§13)
-- [ ] Run the A, B, A, C test with a 2 MB cache: B is evicted
+- [x] LRU eviction with `OSN_CACHE_SIZE_MB` (default 512); never evict the newest or in-use binary
+- [x] Report remaining hashes after eviction; rescan the cache on restart
+- [x] Tiebreak order idle > cached > cpu% > jobs, logging the reason (§13)
+- [x] Run the A, B, A, C test with a 2 MB cache: B is evicted
 
 **Sindhu**
 - [ ] `-every` templates with their own IDs; 1 s timer injects copies (§12)

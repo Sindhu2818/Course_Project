@@ -210,3 +210,17 @@ void sched_on_cache_miss(worker_t *w, int job_id, const char *hash) {
     notify_job_failed(j);
     g_pass_wanted = 1;
 }
+
+/* §13 tiebreak needs the hash before the job is assigned. Computed once per job
+ * (assignment hashes again from the bytes it sends). 1 = j->bin_hash is valid. */
+int sched_hash_binary(job_t *j) {
+    if (j->hash_tried) return j->bin_hash[0] != '\0';
+    j->hash_tried = 1;
+    j->bin_hash[0] = '\0';
+    if (sched_is_bare_cmd(j->binary)) return 0;
+    void *data = NULL;
+    size_t len = 0;
+    if (sched_load_binary(j, &data, &len) == 0 && len > 0) sha256_hex(data, len, j->bin_hash);
+    free(data);
+    return j->bin_hash[0] != '\0';
+}

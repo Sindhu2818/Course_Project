@@ -77,12 +77,19 @@ static int ordered_queue(job_t ***out) {
 
 /* Does a beat b? Tiebreak order from p.18 step 4. When a wins, why gets the
  * deciding rule for the "chosen over" log line (§4D). */
-static int better_worker(const worker_t *a, const worker_t *b, char *why, size_t cap) {
+static int better_worker(const job_t *j, const worker_t *a, const worker_t *b, char *why, size_t cap) {
     if ((a->njobs == 0) != (b->njobs == 0)) {
         snprintf(why, cap, "idle vs %d running job%s", b->njobs, b->njobs == 1 ? "" : "s");
         return a->njobs == 0;
     }
-    /* TODO(Pavan, §13): binary already cached on the worker beats not cached. */
+    /* §13: a worker that already holds the binary beats one that would need the file. */
+    if (sched_hash_binary((job_t *)j)) {
+        int ca = worker_has_hash(a, j->bin_hash), cb = worker_has_hash(b, j->bin_hash);
+        if (ca != cb) {
+            snprintf(why, cap, "binary cached vs not cached");
+            return ca;
+        }
+    }
     if (a->cpu_pct != b->cpu_pct) {
         snprintf(why, cap, "CPU %d%% vs %d%%", a->cpu_pct, b->cpu_pct);
         return a->cpu_pct < b->cpu_pct;
@@ -108,7 +115,7 @@ static worker_t *best_worker(const job_t *j, int skip_id, const worker_t *not_th
     for (int i = 0; i < workers_count(); i++) {
         worker_t *w = worker_find(FIRST_WORKER_ID + i);
         if (w == not_this || !qualifies(w, j, skip_id)) continue;
-        if (!best || better_worker(w, best, unused, sizeof unused)) best = w;
+        if (!best || better_worker(j, w, best, unused, sizeof unused)) best = w;
     }
     return best;
 }
@@ -123,7 +130,7 @@ static worker_t *choose_worker(const job_t *j, worker_t **runner_up, char *why, 
 
     worker_t *best = best_worker(j, skip, NULL);
     *runner_up = best ? best_worker(j, skip, best) : NULL;
-    if (*runner_up) better_worker(best, *runner_up, why, cap);
+    if (*runner_up) better_worker(j, best, *runner_up, why, cap);
     return best;
 }
 

@@ -230,9 +230,30 @@ def fair_share():
     finally:
         s.stop()
 
+def cache_tiebreak():
+    print("Tiebreak: idle > cached > CPU > jobs")
+    s = d3.Sched("FIFO")
+    try:
+        prog = "tests/progs/hello"
+        h = hashlib.sha256(open(prog, "rb").read()).hexdigest()
+        c = client("lordz")
+        w1 = worker("cores=4 ram=1000", cpu=5)
+        w2 = worker("cores=4 ram=1000", cpu=60)
+        w2.send("CACHE_HAVE", h); time.sleep(0.3)
+        j1 = submit(c, "cores=1 ram=100 time=60 prio=2", prog)
+        check(assigned(w2) == j1, "both idle: the busier-CPU worker that has the binary wins")
+        check("chosen over %d: binary cached vs not cached" % w1.id in s.text(), "reason logged")
+        j2 = submit(c, "cores=1 ram=100 time=60 prio=2", prog)
+        check(assigned(w1) == j2, "idle beats cached: Worker %d now runs a job, so the idle one gets job 2" % w2.id)
+        j3 = submit(c, "cores=1 ram=100 time=60 prio=2", "ls")
+        t = assigned(w1) if not quiet(w1, 0.5) else assigned(w2)
+        check(t == j3, "no hash (PATH command): falls through to CPU/jobs")
+    finally:
+        s.stop()
+
 def main():
     os.chdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-    for f in (drain_excluded, drain_then_die, reconnect, preempt_order, preempt_hold, preempt_not_possible, cache_scheduler, fair_share):
+    for f in (drain_excluded, drain_then_die, reconnect, preempt_order, preempt_hold, preempt_not_possible, cache_scheduler, fair_share, cache_tiebreak):
         try: f()
         except Exception as ex: base.check(False, "%s crashed: %r" % (f.__name__, ex))
     print("\n%s" % ("ALL PASSED" if base.failures == 0 else "%d FAILED" % base.failures))

@@ -83,6 +83,9 @@ const char *worker_cache_dir(void);
 int    worker_cache_has(const char *hash);
 /* Blank-separated hashes of every cached binary for MSG_CACHE_HAVE. malloc'd, "" if none. */
 char  *worker_cache_hash_list(void);
+#define CACHE_SIZE_ENV "OSN_CACHE_SIZE_MB"
+#define CACHE_DEFAULT_MB 512
+long long worker_cache_limit_bytes(void);
 
 /* exec.c: fork + execvp a staged job with §5A isolation and §5B output capture */
 #define EXEC_JOB_USER      "nobody"     /* unprivileged user every job runs as */
@@ -112,6 +115,7 @@ int       monitor_init(void);           /* SIGCHLD self-pipe; -1 on failure */
 int       monitor_fd(void);             /* poll() this for POLLIN, then call monitor_reap() */
 int       monitor_count(void);          /* jobs currently running */
 int       monitor_has_room(void);
+int       monitor_hash_in_use(const char *hash);   /* a running job came from this cached binary (§13) */
 int       monitor_add(const worker_job_spec_t *spec, pid_t pid);
 void      monitor_reap(int sched_fd, const char *tag);   /* wait4 + final report + cleanup */
 void      monitor_tick(int sched_fd, const char *tag);   /* deadlines + output tail; call every turn */

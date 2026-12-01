@@ -41,6 +41,7 @@ typedef struct {
     long long deadline_ms;
     off_t     sent;                     /* bytes of output.log already sent */
     char      job_dir[PATH_MAX];
+    char      hash[65];                 /* cached binary this job was started from, "" if none (§13) */
     char      reason[128];              /* worker-known reason; overrides the signal (§5E) */
     int       ram_mb;                   /* -ram limit, for the macOS RSS check */
     int       have_usage;               /* usage holds at least one sample */
@@ -127,10 +128,17 @@ int monitor_add(const worker_job_spec_t *spec, pid_t pid) {
         j->ram_mb = spec->ram_mb;
         j->deadline_ms = monitor_now_ms() + (long long)spec->time_limit_s * 1000;
         snprintf(j->job_dir, sizeof j->job_dir, "%s", spec->job_dir);
+        if (!spec->is_path_cmd && strcmp(spec->hash, "-")) snprintf(j->hash, sizeof j->hash, "%s", spec->hash);
         g_count++;
         return 0;
     }
     return -1;
+}
+
+int monitor_hash_in_use(const char *hash) {
+    for (int i = 0; i < MONITOR_MAX_JOBS; i++)
+        if (g_mjobs[i].used && g_mjobs[i].hash[0] && !strcmp(g_mjobs[i].hash, hash)) return 1;
+    return 0;
 }
 
 int monitor_has_room(void) { return g_count < MONITOR_MAX_JOBS; }
