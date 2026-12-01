@@ -240,7 +240,7 @@ static void on_submit(conn_t *c, char *payload) {
     const char *bin = nl + 1;
 
     int cores = 0, ram = 0, time_s = 0, prio = 0, gpu = 0;
-    int seen_c = 0, seen_r = 0, seen_t = 0, seen_p = 0, seen_g = 0;
+    int seen_c = 0, seen_r = 0, seen_t = 0, seen_p = 0, seen_g = 0, seen_pre = 0, preemptible = 0;
     char *save = NULL;
     for (char *tok = strtok_r(payload, " \t\r", &save); tok; tok = strtok_r(NULL, " \t\r", &save)) {
         char *eq = strchr(tok, '=');
@@ -254,14 +254,16 @@ static void on_submit(conn_t *c, char *payload) {
         else if (!strcmp(k, "time"))  { dst = &time_s; seen = &seen_t; }
         else if (!strcmp(k, "prio"))  { dst = &prio;   seen = &seen_p; hi = 3; }
         else if (!strcmp(k, "gpu"))   { dst = &gpu;    seen = &seen_g; lo = 0; }
+        else if (!strcmp(k, "preemptible")) { dst = &preemptible; seen = &seen_pre; lo = 0; hi = 1; }
         else {
-            /* -depends-on, -group, -preemptible, -every arrive with §8, §10, §12 */
+            /* -depends-on, -group and -every arrive with §8 and §12 */
             conn_sendf(c, MSG_SUBMIT_REJECT, "Option '%s' is not supported yet", k);
             return;
         }
         if (*seen) { conn_sendf(c, MSG_SUBMIT_REJECT, "Option '%s' given twice", k); return; }
         if (parse_int(v, lo, hi, dst) < 0) {
             if (hi == 3) conn_sendf(c, MSG_SUBMIT_REJECT, "prio must be 1, 2 or 3");
+            else if (hi == 1) conn_sendf(c, MSG_SUBMIT_REJECT, "preemptible must be 0 or 1");
             else         conn_sendf(c, MSG_SUBMIT_REJECT, "%s must be a whole number >= %ld", k, lo);
             return;
         }
@@ -316,6 +318,7 @@ static void on_submit(conn_t *c, char *payload) {
     j->gpu = gpu;
     j->time_limit_s = time_s;
     j->prio = prio;
+    j->preemptible = preemptible;
     j->is_path_cmd = is_path_cmd;
     snprintf(j->binary, sizeof j->binary, "%s", bin);
 
@@ -356,6 +359,17 @@ static void on_heartbeat(conn_t *c, char *payload) {
         j->have_telemetry = 1;
     }
     g_pass_wanted = 1;                      /* §4A: a heartbeat arrived */
+}
+
+/* §9: the worker will take no new jobs and exits once its running jobs finish.
+ * DRAINING is skipped by the match step (worker_fits wants ALIVE); its running
+ * jobs keep their resources until they report. */
+static void on_drain(conn_t *c) {
+    worker_t *w = worker_find(c->worker_id);
+    if (!w || (w->state != WORKER_ALIVE && w->state != WORKER_SUSPECTED)) return;
+    w->last_hb_ms = now_ms();
+    worker_set_state(w, WORKER_DRAINING, w->njobs ? "no new jobs; waiting for running jobs" : "no running jobs");
+    g_pass_wanted = 1;
 }
 
 /* "id=<id> state=<COMPLETED|FAILED> exit=<code> sig=<sig> peak_rss_kb=<n> cpu_ms=<n> faults=<n>\n<reason>" */
@@ -428,6 +442,13 @@ static void on_job_done(conn_t *c, char *payload) {
                  j->id, c->worker_id, job_state_name(j->state), j->worker_id);
         return;
     }
+
+    if (j->preempted_for && done_state == JOB_FAILED && strstr(reason_str, "preempt")) {
+        preempt_requeue_victim(j);          /* §10: no attempt used, held until its priority-1 job starts */
+        g_pass_wanted = 1;
+        return;
+    }
+    if (done_state == JOB_COMPLETED) j->preempted_for = 0;   /* finished before the kill landed */
 
     j->end_ms = now_ms();
     j->exit_code = exit_code;
@@ -620,7 +641,7 @@ void handle_msg(conn_t *c, uint16_t type, char *payload, uint32_t len) {
     case MSG_HEARTBEAT:  on_heartbeat(c, payload); return;
     case MSG_JOB_DONE:   on_job_done(c, payload); return;
     case MSG_JOB_OUTPUT: on_job_output(c, payload, len); return;
-    case MSG_DRAIN:                         /* §9 */
+    case MSG_DRAIN:      on_drain(c); return;
     case MSG_CACHE_HAVE:                    /* §13 */
     case MSG_CACHE_MISS:
     case MSG_CHECKPOINT:                    /* §14 */
@@ -641,7 +662,10 @@ void handle_close(conn_t *c) {
         }
     } else if (c->kind == CONN_WORKER) {
         worker_t *w = worker_find(c->worker_id);
-        if (w && w->state != WORKER_DEAD) {
+        if (w && w->state == WORKER_DRAINING && w->njobs == 0) {
+            /* §9: a drained worker leaves on purpose; there is nothing to rescue. */
+            worker_set_state(w, WORKER_DEAD, "drained and exited");
+        } else if (w && w->state != WORKER_DEAD) {
             worker_set_state(w, WORKER_DEAD, "connection lost");
             worker_notify_job_owners(w, "WARNING: Worker %d DEAD.", w->id);
             worker_rescue_jobs(w);

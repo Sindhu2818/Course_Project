@@ -174,8 +174,8 @@ Shared live checklist: https://claude.ai/artifact/YTUXgqjBWGgbi6ojHjM3e1 (tick b
 - [ ] Catch up on any M1/M2 leftovers
 
 **Hitesh**
-- [ ] DRAINING workers excluded from match; a drained exit is not rescued
-- [ ] Worker reconnect gets a new ID; its old jobs are handled correctly
+- [x] DRAINING workers excluded from match; a drained exit is not rescued
+- [x] Worker reconnect gets a new ID; its old jobs are handled correctly
 
 **Pavan**
 - [x] Zombie check (`ps`) after cancels and timeouts on Linux and macOS
@@ -190,8 +190,8 @@ Shared live checklist: https://claude.ai/artifact/YTUXgqjBWGgbi6ojHjM3e1 (tick b
 ## Day 8 · Sat 28 Nov · M3: Dependencies, preemption, caching core
 
 **Hitesh**
-- [ ] Preemption for priority-1 jobs at step 4: lowest priority first, newest first among equals, kill just enough (§10)
-- [ ] No attempt cost; hold victims until the priority-1 job starts; release if it is cancelled or fails
+- [x] Preemption for priority-1 jobs at step 4: lowest priority first, newest first among equals, kill just enough (§10)
+- [x] No attempt cost; hold victims until the priority-1 job starts; release if it is cancelled or fails
 
 **Pavan**
 - [ ] Hash binaries by content (SHA-256 or SHA-1) (§13)

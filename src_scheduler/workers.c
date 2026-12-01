@@ -49,10 +49,15 @@ int workers_count(void) { return nworkers; }
 
 /* §4B match step: only ALIVE workers with enough free cores, RAM and GPUs. */
 int worker_fits(const worker_t *w, const job_t *j) {
+    /* §10: room freed by preempted victims is reserved for the priority-1 job. */
+    int hc = 0, hr = 0, hg = 0;
+    if (w->held_for_job && w->held_for_job != j->id) {
+        hc = w->held_cores; hr = w->held_ram_mb; hg = w->held_gpu;
+    }
     return w->state == WORKER_ALIVE
-        && w->free_cores  >= j->cores
-        && w->free_ram_mb >= j->ram_mb
-        && w->free_gpu    >= j->gpu;
+        && w->free_cores  - hc >= j->cores
+        && w->free_ram_mb - hr >= j->ram_mb
+        && w->free_gpu    - hg >= j->gpu;
 }
 
 void worker_allocate(worker_t *w, const job_t *j) {
@@ -151,11 +156,12 @@ void worker_rescue_jobs(worker_t *w) {
 /* §4C: run once per scheduling tick. A miss is one full heartbeat period (plus
  * a little grace) without a heartbeat. 1 miss -> SUSPECTED, 3 -> DEAD, and a DEAD
  * worker's connection is closed so a late heartbeat can't revive it; it must
- * register again under a new ID. Only ALIVE and SUSPECTED workers are timed. */
+ * register again under a new ID. ALIVE, SUSPECTED and DRAINING workers are timed (a silent DRAINING one goes
+ * straight to DEAD and its jobs are rescued). */
 void workers_check_heartbeats(long now) {
     for (int i = 0; i < nworkers; i++) {
         worker_t *w = workers[i];
-        if (w->state != WORKER_ALIVE && w->state != WORKER_SUSPECTED) continue;
+        if (w->state != WORKER_ALIVE && w->state != WORKER_SUSPECTED && w->state != WORKER_DRAINING) continue;
         long late = now - w->last_hb_ms - HEARTBEAT_GRACE_MS;
         w->missed_hb = late < 0 ? 0 : (int)(late / HEARTBEAT_MS);
 
@@ -167,7 +173,7 @@ void workers_check_heartbeats(long now) {
             worker_rescue_jobs(w);
             conn_t *c = conn_find(w->conn);
             if (c) c->dead = 1;
-        } else if (w->missed_hb >= SUSPECT_AFTER_MISSES && w->state == WORKER_ALIVE) {
+        } else if (w->missed_hb >= SUSPECT_AFTER_MISSES && w->state == WORKER_ALIVE) {  /* DRAINING stays DRAINING until DEAD */
             worker_set_state(w, WORKER_SUSPECTED, "heartbeat missed");
             worker_notify_job_owners(w, "WARNING: Worker %d SUSPECTED (missed heartbeat).", w->id);
         }

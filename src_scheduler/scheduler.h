@@ -231,6 +231,12 @@ int  sched_run(void);                           /* returns exit status */
 /* pass.c: one scheduling pass, order -> match -> choose -> no-match (§4B) */
 void schedule_pass(void);
 
+/* preempt.c: §10 preemption of lower-priority jobs by a priority-1 job */
+int  preempt_try(job_t *p);                     /* 1 if victims were signalled */
+void preempt_requeue_victim(job_t *v);          /* victim's kill reported: RUNNING -> QUEUED */
+int  preempt_victim_blocked(job_t *v);          /* 1 while its priority-1 job still waits */
+void preempt_sweep_holds(void);                 /* release holds nobody is waiting for */
+
 /* cache.c: binary reading, PATH command detection and MSG_ASSIGN_JOB transfer (§1, §13) */
 int  sched_is_bare_cmd(const char *cmd);
 int  sched_find_in_path(const char *cmd, char *resolved_out, size_t cap);

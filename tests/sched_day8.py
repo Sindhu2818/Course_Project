@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+"""Day 7 + Day 8 scheduler checks: draining workers, worker reconnect (§4C, §9) and
+preemption by priority-1 jobs (§10). Run from the repo root after `make`:
+
+    python3 tests/sched_day8.py
+"""
+import os, sys, time
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import sched_day2 as base
+from sched_day2 import check
+import sched_day3 as d3
+from sched_day3 import client, worker, assigned, quiet, done
+
+def ask(c, t, p=""):
+    """Request/reply that skips pushed EVENT frames (remembered in c.events)."""
+    c.events = getattr(c, "events", [])
+    c.send(t, p)
+    while True:
+        r = c.recv()
+        if r[0] != "EVENT": return r
+        c.events.append(r[1])
+
+def submit(c, spec, cmd="ls"):
+    t, b = ask(c, "SUBMIT", spec + "\n" + cmd); assert t == "SUBMIT_OK", (t, b); return int(b)
+
+def status(c, jid): return ask(c, "STATUS_REQ", str(jid))[1]
+
+def nodes_state(c, wid):
+    rows = ask(c, "NODES_REQ")[1].splitlines()
+    return next(l for l in rows if l.startswith(str(wid))).split()[1]
+
+def event(c, text, limit=3):
+    """Wait for an EVENT containing text."""
+    c.events = getattr(c, "events", [])
+    end = time.time() + limit
+    while True:
+        for i, e in enumerate(c.events):
+            if text in e: del c.events[i]; return True
+        if time.time() > end: return False
+        if not quiet(c, 0.1):
+            t, b = c.recv()
+            if t == "EVENT": c.events.append(b)
+
+def drain_excluded():
+    print("Drain: DRAINING worker gets no new jobs, a drained exit is not rescued")
+    s = d3.Sched("FIFO")
+    try:
+        c = client("lordz")
+        w1 = worker("cores=2 ram=1000")
+        j1 = submit(c, "cores=1 ram=100 time=60 prio=2"); assigned(w1)
+        w1.send("DRAIN"); time.sleep(0.4)
+        check(nodes_state(c, w1.id) == "DRAINING", "nodes shows DRAINING")
+        j2 = submit(c, "cores=1 ram=100 time=60 prio=2")
+        time.sleep(1.2)
+        check(quiet(w1, 0.1) and "Status: QUEUED" in status(c, j2), "job 2 is not sent to the draining worker")
+        w2 = worker("cores=1 ram=1000")
+        check(assigned(w2) == j2, "job 2 goes to the ALIVE worker instead")
+        done(w1, j1)
+        check(event(c, "Job %d COMPLETED" % j1), "job 1 still finishes on the draining worker")
+        w1.close(); time.sleep(0.5)
+        check("Worker %d -> DEAD (drained and exited)" % w1.id in s.text(), "drained exit logged as such")
+        check("Job %d RUNNING -> LOST" % j1 not in s.text() and "Status: COMPLETED" in status(c, j1),
+              "nothing rescued, job 1 stays COMPLETED")
+    finally:
+        s.stop()
+
+def drain_then_die():
+    print("Drain: a draining worker that dies with a job running is rescued")
+    s = d3.Sched("FIFO")
+    try:
+        c = client("lordz")
+        w1 = worker("cores=1 ram=1000")
+        j = submit(c, "cores=1 ram=100 time=60 prio=2"); assigned(w1)
+        w1.send("DRAIN"); time.sleep(0.3)
+        w1.close(); time.sleep(0.5)
+        check(event(c, "re-queued"), "job is re-queued")
+        w2 = worker("cores=1 ram=1000")
+        check(assigned(w2) == j, "job runs again on Worker %d" % w2.id)
+    finally:
+        s.stop()
+
+def reconnect():
+    print("Reconnect: the worker gets a new ID and its old job is rescued onto it")
+    s = d3.Sched("FIFO")
+    try:
+        c = client("lordz")
+        w1 = worker("cores=1 ram=1000")
+        j = submit(c, "cores=1 ram=100 time=60 prio=2"); assigned(w1)
+        w1.close(); time.sleep(0.4)
+        w2 = worker("cores=1 ram=1000")
+        check(w2.id == w1.id + 1, "new registration gets ID %d" % w2.id)
+        check(assigned(w2) == j, "old job runs on the new ID")
+        check("Assigned to: Worker %d" % w2.id in status(c, j) and "Attempts: 2 / 3" in status(c, j),
+              "status shows the new worker and attempt 2")
+        check(nodes_state(c, w1.id) == "DEAD", "old ID stays DEAD")
+    finally:
+        s.stop()
+
+def victims_of(p, w):
+    t, b = w.recv(); assert t == "CANCEL_JOB", t
+    return int(b.split()[0])
+
+def preempt_order():
+    print("Preempt: lowest priority first, newest first, only as many as needed")
+    s = d3.Sched("FIFO")
+    try:
+        c = client("lordz")
+        w = worker("cores=4 ram=4000")
+        spec = "cores=1 ram=100 time=60 prio=%d preemptible=1"
+        a = submit(c, spec % 2); assigned(w)      # old prio 2
+        b = submit(c, spec % 3); assigned(w)      # prio 3, older
+        d = submit(c, spec % 3); assigned(w)      # prio 3, newest
+        e = submit(c, "cores=1 ram=100 time=60 prio=3"); assigned(w)   # not preemptible
+        p = submit(c, "cores=2 ram=100 time=60 prio=1")
+        check(victims_of(p, w) == d, "newest prio-3 job %d is killed first" % d)
+        check(victims_of(p, w) == b, "then the older prio-3 job %d" % b)
+        check(quiet(w, 0.5), "prio-2 job %d and the non-preemptible job %d survive" % (a, e))
+        w.send("JOB_DONE", "id=%d state=FAILED exit=0 sig=9\npreempted" % d)
+        time.sleep(0.4)
+        check(quiet(w, 0.2), "priority-1 job waits until every victim is gone")
+        w.send("JOB_DONE", "id=%d state=FAILED exit=0 sig=9\npreempted" % b)
+        check(assigned(w) == p, "priority-1 job %d starts" % p)
+        st = status(c, d)
+        check("Status: QUEUED" in st and "Attempts" not in st, "victim is QUEUED with no attempt used")
+        time.sleep(1.3)
+        check(quiet(w, 0.2) and "Status: QUEUED" in status(c, b), "victims are held while the room is taken")
+    finally:
+        s.stop()
+
+def preempt_hold():
+    print("Preempt: freed room is reserved; victim waits for the priority-1 job")
+    s = d3.Sched("PRIORITY")
+    try:
+        c = client("lordz")
+        w = worker("cores=2 ram=1000")
+        v = submit(c, "cores=2 ram=100 time=60 prio=3 preemptible=1"); assigned(w)
+        p = submit(c, "cores=2 ram=100 time=60 prio=1")
+        check(victims_of(p, w) == v, "victim %d is cancelled" % v)
+        other = submit(c, "cores=1 ram=100 time=60 prio=2")
+        w.send("JOB_DONE", "id=%d state=FAILED exit=0 sig=9\npreempted" % v)
+        check(assigned(w) == p, "priority-1 job %d gets the room before job %d" % (p, other))
+        check(quiet(w, 1.3), "neither the victim nor job %d starts while the worker is full" % other)
+        check("preempts Job %d" % v in s.text(), "decision logged")
+    finally:
+        s.stop()
+
+def preempt_not_possible():
+    print("Preempt: never kills equal-priority or non-preemptible jobs")
+    s = d3.Sched("PRIORITY")
+    try:
+        c = client("lordz")
+        w = worker("cores=1 ram=1000")
+        submit(c, "cores=1 ram=100 time=60 prio=1 preemptible=1"); assigned(w)
+        submit(c, "cores=1 ram=100 time=60 prio=1")
+        check(quiet(w, 1.3), "a priority-1 job does not preempt an equal-priority job")
+    finally:
+        s.stop()
+    s = d3.Sched("PRIORITY")
+    try:
+        c = client("lordz")
+        w = worker("cores=1 ram=1000")
+        submit(c, "cores=1 ram=100 time=60 prio=3"); assigned(w)
+        submit(c, "cores=1 ram=100 time=60 prio=1")
+        check(quiet(w, 1.3), "a non-preemptible job is never killed")
+        c2 = client("other")
+        check(ask(c2, "SUBMIT", "cores=1 ram=100 time=60 prio=2 preemptible=2\nls")[0] == "SUBMIT_REJECT", "preemptible=2 rejected")
+    finally:
+        s.stop()
+
+def main():
+    os.chdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+    for f in (drain_excluded, drain_then_die, reconnect, preempt_order, preempt_hold, preempt_not_possible):
+        try: f()
+        except Exception as ex: base.check(False, "%s crashed: %r" % (f.__name__, ex))
+    print("\n%s" % ("ALL PASSED" if base.failures == 0 else "%d FAILED" % base.failures))
+    sys.exit(1 if base.failures else 0)
+
+if __name__ == "__main__":
+    main()

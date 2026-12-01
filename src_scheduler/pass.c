@@ -163,13 +163,14 @@ void schedule_pass(void) {
     g_pass_wanted = 0;
     pass_now = now_ms();
 
+    preempt_sweep_holds();
     job_t **q;
     int n = ordered_queue(&q);
     if (n < 0) { log_line(TAG, "Out of memory ordering the queue; pass skipped"); return; }
 
     for (int i = 0; i < n; i++) {
         job_t *j = q[i];
-        /* TODO(Hitesh, §10): preempted-job hold - skip victims until their priority-1 job starts. */
+        if (preempt_victim_blocked(j)) continue;   /* §10: victim waits for its priority-1 job */
         /* TODO(Hitesh, §11): user quota - skip users over 50% of cores when others are waiting. */
 
         worker_t *runner_up;
@@ -180,7 +181,10 @@ void schedule_pass(void) {
             continue;
         }
 
-        /* TODO(Hitesh, §10): a priority-1 job tries preemption here. */
+        if (j->prio == 1 && preempt_try(j)) {   /* §10: victims are dying; j starts when they are gone */
+            if (g_cfg.algo == ALGO_FIFO) break;
+            continue;
+        }
         if (g_cfg.algo == ALGO_FIFO) {
             log_no_match(j, i + 1 < n);
             break;                      /* §4B: the oldest job blocks everything behind it */

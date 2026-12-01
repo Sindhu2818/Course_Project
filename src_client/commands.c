@@ -32,7 +32,7 @@ static cmd_result_t send_cmd(client_t *c, uint16_t type, const char *payload) {
 static void print_help(void) {
     puts("Commands:");
     puts("  nodes                        list workers and their resources");
-    puts("  submit <binary> -cores <n> -ram <MB> -time <sec> -prio <1-3> [-gpu <n>]");
+    puts("  submit <binary> -cores <n> -ram <MB> -time <sec> -prio <1-3> [-gpu <n>] [-preemptible]");
     puts("  status <job_id>              state of a job");
     puts("  logs <job_id> [-f]           output so far (-f follows; Ctrl+C stops following)");
     puts("  cancel <job_id>              cancel a job");
@@ -46,9 +46,15 @@ static cmd_result_t do_submit(client_t *c, char *rest) {
 
     int cores = -1, ram = -1, time_s = -1, prio = -1, gpu = 0;
     int seen_cores = 0, seen_ram = 0, seen_time = 0, seen_prio = 0, seen_gpu = 0;
+    int preemptible = 0;
     char *flag;
     while ((flag = strtok_r(NULL, WS_DELIMS, &save))) {
         int *target, *seen, lo, hi = INT_MAX;
+        if (!strcmp(flag, "-preemptible")) {        /* §10: no value */
+            if (preemptible) { printf("[Client] Duplicate flag: %s\n", flag); return CMD_LOCAL; }
+            preemptible = 1;
+            continue;
+        }
         if (!strcmp(flag, "-cores"))      { target = &cores;  seen = &seen_cores; lo = 1; }
         else if (!strcmp(flag, "-ram"))   { target = &ram;    seen = &seen_ram;   lo = 1; }
         else if (!strcmp(flag, "-time"))  { target = &time_s; seen = &seen_time;  lo = 1; }
@@ -100,8 +106,8 @@ static cmd_result_t do_submit(client_t *c, char *rest) {
     }
 
     char payload[PATH_MAX + 128];
-    int n = snprintf(payload, sizeof payload, "cores=%d ram=%d time=%d prio=%d gpu=%d\n%s",
-                     cores, ram, time_s, prio, gpu, path);
+    int n = snprintf(payload, sizeof payload, "cores=%d ram=%d time=%d prio=%d gpu=%d%s\n%s",
+                     cores, ram, time_s, prio, gpu, preemptible ? " preemptible=1" : "", path);
     if (n < 0 || (size_t)n >= sizeof payload) {
         printf("[Client] Submit payload too long.\n");
         return CMD_LOCAL;
