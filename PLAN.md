@@ -208,9 +208,9 @@ Shared live checklist: https://claude.ai/artifact/YTUXgqjBWGgbi6ojHjM3e1 (tick b
 ## Day 9 · Sun 29 Nov · M3: Quotas, cache limits, cron
 
 **Hitesh**
-- [ ] Fair-share check between steps 1 and 2: more than 50% of non-DEAD cores (§11)
-- [ ] Log one skip line per pair per pass
-- [ ] Audit the whole pass against "Order of Scheduling Decisions" (p.18)
+- [x] Fair-share check between steps 1 and 2: more than 50% of non-DEAD cores (§11)
+- [x] Log one skip line per pair per pass
+- [x] Audit the whole pass against "Order of Scheduling Decisions" (p.18)
 
 **Pavan**
 - [ ] LRU eviction with `OSN_CACHE_SIZE_MB` (default 512); never evict the newest or in-use binary

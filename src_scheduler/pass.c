@@ -14,9 +14,17 @@
  * (§4A). It runs from sched_run() whenever g_pass_wanted is set and at least
  * once per SCHED_TICK_MS.
  *
- * Later sections hook in where p.18 says: the preempted-job hold (§10) and user
- * quota (§11) before Match, DRAINING and migrate exclusion (§9, §14) inside
- * Match, cache preference (§13) inside Choose and preemption (§10) in No match.
+ * Later sections hook in where p.18 says, and this is where each one lives:
+ *   between 1 and 2   preempted-job hold (§10) and fair-share quota (§11), both
+ *                     of which skip the job without ending the pass, even in FIFO
+ *   inside 2 (Match)  worker_fits(): ALIVE only, so DRAINING is out (§9), minus the
+ *                     room held for a priority-1 job; the migrate exclusion (§14)
+ *   inside 3 (Choose) idle, then cache preference (§13), CPU, job count
+ *   inside 4          priority-1 preemption (§10) before FIFO stops or PRIORITY moves on
+ *
+ * Fair share (§11): a user whose RUNNING jobs already hold more than half of the
+ * cores of all non-DEAD workers has their queued jobs skipped while another user
+ * has jobs waiting. With nobody else waiting the quota never applies.
  */
 #include "scheduler.h"
 #include "log.h"
@@ -119,6 +127,71 @@ static worker_t *choose_worker(const job_t *j, worker_t **runner_up, char *why, 
     return best;
 }
 
+/* ------------------------------------------------------ fair-share quota (§11) */
+
+typedef struct { char name[MAX_USERNAME_LEN + 1]; int running_cores, queued; } user_load_t;
+static user_load_t *users;
+static int nusers, users_cap;
+static int cluster_cores;               /* cores of every non-DEAD worker */
+
+static user_load_t *user_slot(const char *name) {
+    for (int i = 0; i < nusers; i++)
+        if (!strcmp(users[i].name, name)) return &users[i];
+    if (nusers == users_cap) {
+        int ncap = users_cap ? users_cap * 2 : 16;
+        user_load_t *n = realloc(users, (size_t)ncap * sizeof *n);
+        if (!n) return NULL;
+        users = n;
+        users_cap = ncap;
+    }
+    user_load_t *u = &users[nusers++];
+    snprintf(u->name, sizeof u->name, "%s", name);
+    u->running_cores = u->queued = 0;
+    return u;
+}
+
+static void load_users(void) {
+    nusers = cluster_cores = 0;
+    for (int i = 0; i < workers_count(); i++) {
+        const worker_t *w = worker_find(FIRST_WORKER_ID + i);
+        if (w->state != WORKER_DEAD) cluster_cores += w->cores;
+    }
+    for (int id = FIRST_JOB_ID; id < FIRST_JOB_ID + jobs_count(); id++) {
+        const job_t *j = job_find(id);
+        if (!j || (j->state != JOB_RUNNING && j->state != JOB_QUEUED)) continue;
+        user_load_t *u = user_slot(j->owner);
+        if (!u) continue;
+        if (j->state == JOB_RUNNING) u->running_cores += j->cores;
+        else u->queued++;
+    }
+}
+
+/* Over quota while someone else is waiting? Returns the waiting user's name, else NULL. */
+static const char *quota_blocker(const job_t *j, const user_load_t **me_out) {
+    user_load_t *me = user_slot(j->owner);
+    *me_out = me;
+    if (!me || cluster_cores <= 0 || me->running_cores * 2 <= cluster_cores) return NULL;
+    for (int i = 0; i < nusers; i++)
+        if (users[i].queued > 0 && strcmp(users[i].name, j->owner)) return users[i].name;
+    return NULL;
+}
+
+/* One log line per (skipped user, waiting user) pair per pass (§7). */
+static char skip_logged[64][2][MAX_USERNAME_LEN + 1];
+static int  nskip_logged;
+
+static void log_quota_skip(const job_t *j, const user_load_t *me, const char *waiting) {
+    for (int i = 0; i < nskip_logged; i++)
+        if (!strcmp(skip_logged[i][0], j->owner) && !strcmp(skip_logged[i][1], waiting)) return;
+    if (nskip_logged < 64) {
+        snprintf(skip_logged[nskip_logged][0], MAX_USERNAME_LEN + 1, "%s", j->owner);
+        snprintf(skip_logged[nskip_logged][1], MAX_USERNAME_LEN + 1, "%s", waiting);
+        nskip_logged++;
+    }
+    log_line(TAG, "Job %d skipped: user %s holds %d of %d cores (over 50%%) and user %s is waiting",
+             j->id, j->owner, me->running_cores, cluster_cores, waiting);
+}
+
 /* ------------------------------------------------------------------ step 4 */
 
 /* Log a job that cannot start once while it waits (reset when it starts),
@@ -138,6 +211,8 @@ static int start_job(job_t *j, worker_t *w, const worker_t *runner_up, const cha
     worker_allocate(w, j);
     if (sched_assign_job(w, j) == 0) {
         j->nomatch_logged = 0;
+        user_load_t *u = user_slot(j->owner);       /* §11: count it for the rest of this pass */
+        if (u) { u->running_cores += j->cores; if (u->queued > 0) u->queued--; }
         return 0;
     }
 
@@ -164,6 +239,8 @@ void schedule_pass(void) {
     pass_now = now_ms();
 
     preempt_sweep_holds();
+    load_users();
+    nskip_logged = 0;
     job_t **q;
     int n = ordered_queue(&q);
     if (n < 0) { log_line(TAG, "Out of memory ordering the queue; pass skipped"); return; }
@@ -171,7 +248,9 @@ void schedule_pass(void) {
     for (int i = 0; i < n; i++) {
         job_t *j = q[i];
         if (preempt_victim_blocked(j)) continue;   /* §10: victim waits for its priority-1 job */
-        /* TODO(Hitesh, §11): user quota - skip users over 50% of cores when others are waiting. */
+        const user_load_t *me;
+        const char *waiting = quota_blocker(j, &me);
+        if (waiting) { log_quota_skip(j, me, waiting); continue; }   /* §11: skipped, not blocking */
 
         worker_t *runner_up;
         char why[128];

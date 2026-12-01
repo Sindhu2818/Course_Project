@@ -205,9 +205,34 @@ def cache_scheduler():
     finally:
         s.stop()
 
+def fair_share():
+    print("Fair share: a user over 50% of the cores is skipped while another user waits")
+    s = d3.Sched("PRIORITY")
+    try:
+        a = client("alice"); b = client("bob")
+        w = worker("cores=4 ram=4000")
+        a1 = submit(a, "cores=3 ram=100 time=60 prio=2"); assigned(w)
+        a2 = submit(a, "cores=1 ram=100 time=60 prio=2")
+        check(assigned(w) == a2, "alone, alice may exceed 50%% (job %d starts)" % a2)
+        done(w, a2)
+        b1 = submit(b, "cores=2 ram=100 time=60 prio=2")       # does not fit: 1 core free
+        a3 = submit(a, "cores=1 ram=100 time=60 prio=2")
+        a4 = submit(a, "cores=1 ram=100 time=60 prio=2")
+        time.sleep(1.3)
+        check(quiet(w, 0.1), "alice's jobs %d, %d wait although a core is free" % (a3, a4))
+        log = s.text()
+        check("Job %d skipped: user alice holds 3 of 4 cores (over 50%%) and user bob is waiting" % a3 in log,
+              "skip is logged")
+        check("Job %d skipped" % a4 not in log, "one line per user pair per pass, not per job")
+        done(w, a1)
+        check(assigned(w) == b1, "bob's job starts first once alice's big job ends")
+        check(assigned(w) == a3, "then alice is under the limit again (job %d)" % a3)
+    finally:
+        s.stop()
+
 def main():
     os.chdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-    for f in (drain_excluded, drain_then_die, reconnect, preempt_order, preempt_hold, preempt_not_possible, cache_scheduler):
+    for f in (drain_excluded, drain_then_die, reconnect, preempt_order, preempt_hold, preempt_not_possible, cache_scheduler, fair_share):
         try: f()
         except Exception as ex: base.check(False, "%s crashed: %r" % (f.__name__, ex))
     print("\n%s" % ("ALL PASSED" if base.failures == 0 else "%d FAILED" % base.failures))
