@@ -213,6 +213,15 @@ static void send_heartbeat(int fd) {
         log_line(g_tag, "WARNING: heartbeat send failed.");
 }
 
+/* §13: tell the scheduler every binary in the cache (replaces its old list). */
+static void send_cache_have(int fd) {
+    char *list = worker_cache_hash_list();
+    if (!list) return;
+    if (send_msg(fd, MSG_CACHE_HAVE, list, (uint32_t)strlen(list)) < 0)
+        log_line(g_tag, "WARNING: could not send CACHE_HAVE.");
+    free(list);
+}
+
 /* Tell the scheduler a job never started, so its resources are released. */
 static void report_not_started(int fd, int id, const char *reason) {
     log_line(g_tag, "Job %d FAILED: %s", id, reason);
@@ -264,7 +273,15 @@ static void on_assign_job(int fd, const msg_t *m) {
         report_not_started(fd, spec.id, "Worker is running too many jobs");
         return;
     }
-    if (worker_stage_job_binary(&spec) < 0) {
+    int staged = worker_stage_job_binary(&spec);
+    if (staged == WORKER_STAGE_MISS) {   /* §13: the scheduler sends the file again; no attempt is lost */
+        if (send_msgf(fd, MSG_CACHE_MISS, "%d %s", spec.id, spec.hash) < 0)
+            log_line(g_tag, "WARNING: Job %d: could not send CACHE_MISS.", spec.id);
+        return;
+    }
+    if (staged == 0 && !spec.is_path_cmd && !spec.is_cached && spec.hash[0] && strcmp(spec.hash, "-"))
+        send_cache_have(fd);
+    if (staged < 0) {
         report_not_started(fd, spec.id, "Worker could not prepare the job directory");
         return;
     }
@@ -315,6 +332,10 @@ int main(int argc, char **argv) {
     if (sched_fd < 0) return 1;
     log_line(g_tag, "Heartbeat active. Waiting for jobs...");
     send_heartbeat(sched_fd);
+    if (worker_cache_init() == 0) {
+        log_line(g_tag, "Executable cache: %s", worker_cache_dir());
+        send_cache_have(sched_fd);       /* §13: whatever is left from an earlier run */
+    }
     long long next_hb = monitor_now_ms() + HEARTBEAT_MS;
 
     admin_reader_t admin;

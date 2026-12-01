@@ -1,7 +1,7 @@
 CC      = gcc
 CFLAGS  = -Wall -Wextra -g -pthread -Icommon -Isrc_client
 HDRS    = $(wildcard common/*.h src_client/*.h src_scheduler/*.h src_worker/*.h)
-COMMON  = common/net.o common/log.o common/discovery.o
+COMMON  = common/net.o common/log.o common/discovery.o common/sha256.o
 CLIENT  = src_client/main.o src_client/conn.o src_client/commands.o src_client/display.o
 SCHED   = src_scheduler/main.o src_scheduler/loop.o src_scheduler/jobs.o src_scheduler/workers.o \
           src_scheduler/cache.o src_scheduler/conn.o src_scheduler/handlers.o src_scheduler/pass.o \

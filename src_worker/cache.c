@@ -3,10 +3,12 @@
  * Day 2: parses the MSG_ASSIGN_JOB header and raw binary payload, creates
  * /tmp/osn_job_<id>, and writes transferred executables into the job directory
  * with 0755 permissions (or skips the copy for bare PATH commands).
- * Day 8 extends this file with local cache/ lookup and LRU eviction (§13).
+ * Day 8 adds the content-addressed executable cache (§13); LRU eviction comes on Day 9.
  */
 #include "worker.h"
 #include "log.h"
+#include "sha256.h"
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -35,6 +37,89 @@ static int write_all_fd(int fd, const void *buf, size_t len) {
         len -= (size_t)w;
     }
     return 0;
+}
+
+/* ------------------------------------------------------------ cache (§13) */
+
+static char g_cache_dir[PATH_MAX];
+static int  g_cache_on;
+
+static int is_hash(const char *s) {
+    return strlen(s) == SHA256_HEX_LEN && strspn(s, "0123456789abcdef") == SHA256_HEX_LEN;
+}
+
+const char *worker_cache_dir(void) { return g_cache_dir; }
+
+int worker_cache_init(void) {
+    const char *env = getenv(CACHE_DIR_ENV);
+    snprintf(g_cache_dir, sizeof g_cache_dir, "%s", env && *env ? env : "cache");
+    g_cache_on = 0;
+    if (mkdir(g_cache_dir, 0755) < 0 && errno != EEXIST) {
+        log_line(WORKER_TAG, "WARNING: cache dir %s unusable (%s): binaries will not be cached.",
+                 g_cache_dir, strerror(errno));
+        return -1;
+    }
+    g_cache_on = 1;
+    return 0;
+}
+
+static int cache_path(const char *hash, char *out, size_t cap) {
+    if (!g_cache_on || !is_hash(hash)) return -1;
+    int n = snprintf(out, cap, "%s/%s", g_cache_dir, hash);
+    return (n < 0 || (size_t)n >= cap) ? -1 : 0;
+}
+
+int worker_cache_has(const char *hash) {
+    char p[PATH_MAX];
+    struct stat st;
+    return cache_path(hash, p, sizeof p) == 0 && stat(p, &st) == 0 && S_ISREG(st.st_mode);
+}
+
+char *worker_cache_hash_list(void) {
+    size_t cap = 1, len = 0;
+    char *out = calloc(1, cap);
+    DIR *d = g_cache_on ? opendir(g_cache_dir) : NULL;
+    if (!out || !d) { if (d) closedir(d); return out; }
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (!is_hash(e->d_name)) continue;
+        char *n = realloc(out, len + SHA256_HEX_LEN + 2);
+        if (!n) break;
+        out = n;
+        len += (size_t)sprintf(out + len, "%s%s", len ? " " : "", e->d_name);
+    }
+    closedir(d);
+    return out;
+}
+
+/* Write data to dest atomically (temp file + rename). */
+static int write_file(const char *dest, const void *data, size_t len, mode_t mode) {
+    char tmp[PATH_MAX + 16];
+    snprintf(tmp, sizeof tmp, "%s.tmp%d", dest, (int)getpid());
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, mode);
+    if (fd < 0) return -1;
+    if (write_all_fd(fd, data, len) < 0 || fchmod(fd, mode) < 0 || close(fd) < 0) {
+        close(fd); unlink(tmp); return -1;
+    }
+    if (rename(tmp, dest) < 0) { unlink(tmp); return -1; }
+    return 0;
+}
+
+/* Keep a transferred binary under its content hash. A hash that does not match
+ * the bytes is not trusted: the job still runs, but nothing is cached. */
+static void cache_store(const worker_job_spec_t *spec) {
+    char p[PATH_MAX], actual[SHA256_HEX_LEN + 1];
+    if (cache_path(spec->hash, p, sizeof p) < 0) return;
+    sha256_hex(spec->bin_data, spec->bin_len, actual);
+    if (strcmp(actual, spec->hash)) {
+        log_line(WORKER_TAG, "Job %d: binary hash %.8s does not match its contents, not caching.", spec->id, spec->hash);
+        return;
+    }
+    if (worker_cache_has(spec->hash)) return;
+    if (write_file(p, spec->bin_data, spec->bin_len, 0644) < 0)
+        log_line(WORKER_TAG, "Job %d: could not cache the binary: %s", spec->id, strerror(errno));
+    else
+        log_line(WORKER_TAG, "Job %d: cached %s as %.8s (%zu bytes).", spec->id, spec->cmd, spec->hash, spec->bin_len);
 }
 
 int worker_parse_assign_job(const msg_t *m, worker_job_spec_t *out) {
@@ -87,7 +172,35 @@ int worker_stage_job_binary(worker_job_spec_t *spec) {
         return 0;
     }
 
-    if (!spec->bin_data || spec->bin_len == 0) {
+    const void *data = spec->bin_data;
+    size_t dlen = spec->bin_len;
+    void *cached = NULL;
+    if (spec->is_cached) {
+        /* §13: no bytes came with the job, take them from the cache. */
+        char cp[PATH_MAX];
+        struct stat cst;
+        FILE *fp = NULL;
+        if (cache_path(spec->hash, cp, sizeof cp) == 0 && stat(cp, &cst) == 0 && cst.st_size > 0)
+            fp = fopen(cp, "rb");
+        if (fp) {
+            cached = malloc((size_t)cst.st_size);
+            if (cached && fread(cached, 1, (size_t)cst.st_size, fp) == (size_t)cst.st_size) {
+                data = cached;
+                dlen = (size_t)cst.st_size;
+            } else { free(cached); cached = NULL; }
+            fclose(fp);
+        }
+        if (!cached) {
+            log_line(WORKER_TAG, "Job %d: %.8s is not in the cache, asking the scheduler for the file.", spec->id, spec->hash);
+            rmdir(spec->job_dir);
+            return WORKER_STAGE_MISS;
+        }
+        log_line(WORKER_TAG, "Job %d: using cached binary %.8s.", spec->id, spec->hash);
+    } else if (spec->bin_data && spec->bin_len > 0 && spec->hash[0] && strcmp(spec->hash, "-")) {
+        cache_store(spec);
+    }
+
+    if (!data || dlen == 0) {
         log_line(WORKER_TAG, "Job %d: missing binary payload for '%s'", spec->id, spec->cmd);
         return -1;
     }
@@ -104,10 +217,13 @@ int worker_stage_job_binary(worker_job_spec_t *spec) {
     if (fd < 0) {
         log_line(WORKER_TAG, "Job %d: cannot create %s: %s",
                  spec->id, spec->bin_path, strerror(errno));
+        free(cached);
         return -1;
     }
 
-    if (write_all_fd(fd, spec->bin_data, spec->bin_len) < 0) {
+    int wr = write_all_fd(fd, data, dlen);
+    free(cached);
+    if (wr < 0) {
         log_line(WORKER_TAG, "Job %d: failed writing binary %s: %s",
                  spec->id, spec->bin_path, strerror(errno));
         close(fd);

@@ -180,6 +180,40 @@ void workers_check_heartbeats(long now) {
     }
 }
 
+/* §13: binaries this worker has cached, as last reported by MSG_CACHE_HAVE. */
+int worker_has_hash(const worker_t *w, const char *hash) {
+    for (int i = 0; i < w->nhashes; i++)
+        if (!strcmp(w->hashes[i], hash)) return 1;
+    return 0;
+}
+
+void worker_forget_hash(worker_t *w, const char *hash) {
+    for (int i = 0; i < w->nhashes; i++)
+        if (!strcmp(w->hashes[i], hash)) {
+            memmove(w->hashes[i], w->hashes[w->nhashes - 1], HASH_HEX_LEN + 1);
+            w->nhashes--;
+            return;
+        }
+}
+
+/* Replace the list with the blank-separated hashes in list. Returns the count, -1 on OOM. */
+int worker_set_hashes(worker_t *w, const char *list) {
+    free(w->hashes);
+    w->hashes = NULL;
+    w->nhashes = 0;
+    size_t cap = strlen(list) / (HASH_HEX_LEN + 1) + 1;
+    w->hashes = malloc(cap * sizeof *w->hashes);
+    if (!w->hashes) return -1;
+    char *copy = strdup(list), *save = NULL;
+    if (!copy) return -1;
+    for (char *t = strtok_r(copy, " \t\r\n", &save); t && (size_t)w->nhashes < cap; t = strtok_r(NULL, " \t\r\n", &save)) {
+        if (strlen(t) != HASH_HEX_LEN || strspn(t, "0123456789abcdef") != HASH_HEX_LEN) continue;
+        strcpy(w->hashes[w->nhashes++], t);
+    }
+    free(copy);
+    return w->nhashes;
+}
+
 void workers_free_all(void) {
     for (int i = 0; i < nworkers; i++) {
         free(workers[i]->hashes);

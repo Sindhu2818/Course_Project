@@ -4,7 +4,7 @@ preemption by priority-1 jobs (§10). Run from the repo root after `make`:
 
     python3 tests/sched_day8.py
 """
-import os, sys, time
+import hashlib, os, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import sched_day2 as base
 from sched_day2 import check
@@ -167,9 +167,47 @@ def preempt_not_possible():
     finally:
         s.stop()
 
+def raw_assign(w):
+    t, b = w.recv(); assert t == "ASSIGN_JOB", t
+    return b.split("\n", 1)[0], len(b.encode("latin-1", "replace"))
+
+def cache_scheduler():
+    print("Cache: hash by content, skip the transfer when the worker has it, resend on a miss")
+    s = d3.Sched("FIFO")
+    try:
+        prog = "tests/progs/hello"
+        h = hashlib.sha256(open(prog, "rb").read()).hexdigest()
+        c = client("lordz")
+        w = worker("cores=2 ram=1000")
+        j1 = submit(c, "cores=1 ram=100 time=60 prio=2", prog)
+        hdr, n1 = raw_assign(w)
+        check("cached=0" in hdr and "hash=" + h in hdr and n1 > 1000, "first job: SHA-256 hash, cached=0, file sent")
+        w.send("CACHE_HAVE", h); time.sleep(0.3)
+        check("Worker %d has 1 cached binary" % w.id in s.text(), "scheduler records the worker's hash")
+        j2 = submit(c, "cores=1 ram=100 time=60 prio=2", prog)
+        hdr, n2 = raw_assign(w)
+        check("cached=1" in hdr and "hash=" + h in hdr and n2 < 400, "second job: cached=1 and no file bytes")
+        check("already has" in s.text(), "'already has it' is logged")
+        done(w, j1); done(w, j2)
+        w.send("CACHE_MISS", "%d %s" % (j2, h))   # job 2 pretends to still be running
+        j3 = submit(c, "cores=1 ram=100 time=60 prio=2", prog)
+        hdr, n3 = raw_assign(w)
+        w.send("CACHE_MISS", "%d %s" % (j3, h))
+        hdr, n4 = raw_assign(w)
+        check("cached=0" in hdr and n4 > 1000, "after CACHE_MISS the full file is sent again")
+        st = status(c, j3)
+        check("Status: RUNNING" in st and "Attempts" not in st, "job stays RUNNING, no attempt used")
+        check("Worker %d lost cached" % w.id in s.text(), "miss logged")
+        w.send("CACHE_HAVE", "")
+        j4 = submit(c, "cores=1 ram=100 time=60 prio=2", "ls")
+        hdr, _ = raw_assign(w)
+        check("path_cmd=1" in hdr and "hash=-" in hdr, "PATH commands carry no hash")
+    finally:
+        s.stop()
+
 def main():
     os.chdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-    for f in (drain_excluded, drain_then_die, reconnect, preempt_order, preempt_hold, preempt_not_possible):
+    for f in (drain_excluded, drain_then_die, reconnect, preempt_order, preempt_hold, preempt_not_possible, cache_scheduler):
         try: f()
         except Exception as ex: base.check(False, "%s crashed: %r" % (f.__name__, ex))
     print("\n%s" % ("ALL PASSED" if base.failures == 0 else "%d FAILED" % base.failures))

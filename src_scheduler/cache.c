@@ -2,12 +2,13 @@
  *
  * Day 2: detects bare PATH commands vs local executable files, reads the
  * binary from disk, and packs MSG_ASSIGN_JOB with the metadata header line
- * followed by raw binary bytes. Day 8 extends this file with SHA-256 hashing
- * and per-worker cache tracking (§13).
+ * followed by raw binary bytes. Day 8 adds SHA-256 content hashing and per-worker
+ * cache tracking: a worker that already has the hash gets a header and no bytes (§13).
  */
 #include "scheduler.h"
 #include "log.h"
 #include "net.h"
+#include "sha256.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -108,14 +109,16 @@ int sched_send_assign_job(worker_t *w, const job_t *j, const void *bin_data, siz
     conn_t *c = conn_find(w->conn);
     if (!c) return -1;
 
-    int send_bytes = (!j->is_path_cmd && bin_data != NULL && bin_len > 0);
-    const char *hash = j->bin_hash[0] ? j->bin_hash : "-";
+    int has_file = (!j->is_path_cmd && bin_data != NULL && bin_len > 0);
+    const char *hash = (has_file && j->bin_hash[0]) ? j->bin_hash : "-";
+    int cached = has_file && worker_has_hash(w, hash);   /* §13: worker already has these bytes */
+    int send_bytes = has_file && !cached;
 
     char hdr[PATH_MAX + 256];
     int hdr_len = snprintf(hdr, sizeof hdr,
-                           "id=%d cores=%d ram=%d gpu=%d time=%d path_cmd=%d cached=0 hash=%s cmd=%s\n",
+                           "id=%d cores=%d ram=%d gpu=%d time=%d path_cmd=%d cached=%d hash=%s cmd=%s\n",
                            j->id, j->cores, j->ram_mb, j->gpu, j->time_limit_s,
-                           j->is_path_cmd ? 1 : 0, hash, j->binary);
+                           j->is_path_cmd ? 1 : 0, cached, hash, j->binary);
     if (hdr_len < 0 || (size_t)hdr_len >= sizeof hdr) return -1;
 
     size_t payload_len = (size_t)hdr_len + (send_bytes ? bin_len : 0);
@@ -133,7 +136,10 @@ int sched_send_assign_job(worker_t *w, const job_t *j, const void *bin_data, siz
     free(frame);
     if (rc < 0) return -1;
 
-    if (send_bytes) {
+    if (cached) {
+        log_line("SCHEDULER", "Job %d: Worker %d already has %s (%.8s), not sending the file",
+                 j->id, w->id, j->binary, hash);
+    } else if (send_bytes) {
         log_line("SCHEDULER", "Job %d: sent %s (%zu bytes) -> Worker %d",
                  j->id, j->binary, bin_len, w->id);
     } else {
@@ -150,6 +156,8 @@ int sched_assign_job(worker_t *w, job_t *j) {
     void *bin_data = NULL;
     size_t bin_len = 0;
     if (sched_load_binary(j, &bin_data, &bin_len) < 0) return -1;
+    if (bin_len > 0) sha256_hex(bin_data, bin_len, j->bin_hash);   /* §13: hash by content */
+    else j->bin_hash[0] = '\0';
     int rc = sched_send_assign_job(w, j, bin_data, bin_len);
     free(bin_data);
     if (rc < 0) return -1;
@@ -167,4 +175,38 @@ int sched_assign_job(worker_t *w, job_t *j) {
     log_job_state_change(j, prev, JOB_RUNNING, detail);
     notify_job_running(j, w->id);
     return 0;
+}
+
+/* §13: the worker had the hash on record but not the file (evicted or deleted).
+ * Forget the hash and send the whole file; the job stays RUNNING and the miss
+ * costs no attempt. If the file cannot be sent the job fails. */
+void sched_on_cache_miss(worker_t *w, int job_id, const char *hash) {
+    job_t *j = job_find(job_id);
+    if (!j || j->state != JOB_RUNNING || j->worker_id != w->id) {
+        log_line("SCHEDULER", "Ignoring stale CACHE_MISS for Job %d from Worker %d", job_id, w->id);
+        return;
+    }
+    worker_forget_hash(w, hash);
+    log_line("SCHEDULER", "Job %d: Worker %d lost cached %.8s, resending the full file (no attempt used)",
+             j->id, w->id, hash);
+
+    void *data = NULL;
+    size_t len = 0;
+    int rc = sched_load_binary(j, &data, &len);
+    if (rc == 0 && len > 0) {
+        sha256_hex(data, len, j->bin_hash);
+        rc = sched_send_assign_job(w, j, data, len);
+    } else if (rc == 0) {
+        rc = -1;                        /* the file vanished on the scheduler too */
+    }
+    free(data);
+    if (rc == 0) return;
+
+    snprintf(j->reason, sizeof j->reason, "Scheduler could not resend binary '%.100s'", j->binary);
+    worker_release(w, j);
+    j->end_ms = now_ms();
+    job_set_state(j, JOB_FAILED);
+    log_job_state_change(j, JOB_RUNNING, JOB_FAILED, j->reason);
+    notify_job_failed(j);
+    g_pass_wanted = 1;
 }

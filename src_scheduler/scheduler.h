@@ -26,7 +26,7 @@
 #define HEARTBEAT_GRACE_MS   500      /* slack so a slightly late heartbeat is not a miss */
 #define FIRST_WORKER_ID      1001     /* §2B */
 #define FIRST_JOB_ID         1
-#define HASH_HEX_LEN         64       /* SHA-256 hex digest (§13) */
+#define HASH_HEX_LEN         64       /* SHA-256 hex digest (§13), see sha256.h */
 #define REASON_LEN           160
 #define LOG_RING_CAP         (64u * 1024u) /* §6 per-job 64 KB output ring buffer */
 
@@ -163,6 +163,9 @@ void      worker_allocate(worker_t *w, const job_t *j);
 void      worker_release(worker_t *w, const job_t *j);
 void      worker_set_state(worker_t *w, worker_state_t s, const char *reason);
 void      worker_notify_job_owners(const worker_t *w, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+int       worker_has_hash(const worker_t *w, const char *hash);   /* §13 */
+void      worker_forget_hash(worker_t *w, const char *hash);
+int       worker_set_hashes(worker_t *w, const char *list);       /* MSG_CACHE_HAVE payload */
 void      workers_check_heartbeats(long now); /* §4C: count misses, ALIVE -> SUSPECTED -> DEAD */
 void      worker_rescue_jobs(worker_t *w);    /* §4C: RUNNING -> LOST -> QUEUED or FAILED_PERMANENT */
 void      workers_free_all(void);
@@ -243,5 +246,6 @@ int  sched_find_in_path(const char *cmd, char *resolved_out, size_t cap);
 int  sched_load_binary(job_t *j, void **data_out, size_t *len_out);
 int  sched_send_assign_job(worker_t *w, const job_t *j, const void *bin_data, size_t bin_len);
 int  sched_assign_job(worker_t *w, job_t *j);
+void sched_on_cache_miss(worker_t *w, int job_id, const char *hash);   /* §13: resend the full file */
 
 #endif

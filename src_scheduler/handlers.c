@@ -642,8 +642,18 @@ void handle_msg(conn_t *c, uint16_t type, char *payload, uint32_t len) {
     case MSG_JOB_DONE:   on_job_done(c, payload); return;
     case MSG_JOB_OUTPUT: on_job_output(c, payload, len); return;
     case MSG_DRAIN:      on_drain(c); return;
-    case MSG_CACHE_HAVE:                    /* §13 */
-    case MSG_CACHE_MISS:
+    case MSG_CACHE_HAVE: {                  /* §13: full list of cached hashes, replaces the old one */
+        worker_t *w = worker_find(c->worker_id);
+        if (w && worker_set_hashes(w, payload) >= 0)
+            log_line(TAG, "Worker %d has %d cached binar%s", w->id, w->nhashes, w->nhashes == 1 ? "y" : "ies");
+        return;
+    }
+    case MSG_CACHE_MISS: {                  /* "<job_id> <hash>" */
+        worker_t *w = worker_find(c->worker_id);
+        int id; char hash[HASH_HEX_LEN + 1];
+        if (w && sscanf(payload, "%d %64s", &id, hash) == 2) sched_on_cache_miss(w, id, hash);
+        return;
+    }
     case MSG_CHECKPOINT:                    /* §14 */
         return;
     default:

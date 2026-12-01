@@ -194,9 +194,9 @@ Shared live checklist: https://claude.ai/artifact/YTUXgqjBWGgbi6ojHjM3e1 (tick b
 - [x] No attempt cost; hold victims until the priority-1 job starts; release if it is cancelled or fails
 
 **Pavan**
-- [ ] Hash binaries by content (SHA-256 or SHA-1) (§13)
-- [ ] Worker `cache/` dir honours `OSN_CACHE_DIR`; scheduler tracks hashes per worker
-- [ ] "Already have it" message; cache-miss fallback sends the full file without costing an attempt
+- [x] Hash binaries by content (SHA-256 or SHA-1) (§13)
+- [x] Worker `cache/` dir honours `OSN_CACHE_DIR`; scheduler tracks hashes per worker
+- [x] "Already have it" message; cache-miss fallback sends the full file without costing an attempt
 
 **Sindhu**
 - [ ] `-depends-on` and `-group` in client and scheduler; WAITING state (§8)

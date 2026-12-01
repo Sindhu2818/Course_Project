@@ -71,7 +71,18 @@ typedef struct {
 } worker_job_spec_t;
 
 int  worker_parse_assign_job(const msg_t *m, worker_job_spec_t *out);
+/* 0 = staged. WORKER_STAGE_MISS = the scheduler said "cached" but the file is not here
+ * (send MSG_CACHE_MISS and wait for the full file). -1 = failed. */
+#define WORKER_STAGE_MISS (-2)
 int  worker_stage_job_binary(worker_job_spec_t *spec);
+
+/* Executable cache (§13): <OSN_CACHE_DIR or ./cache>/<sha256 hex>, one file per binary. */
+#define CACHE_DIR_ENV "OSN_CACHE_DIR"
+int    worker_cache_init(void);                    /* create the directory; -1 = unusable (caching is then off) */
+const char *worker_cache_dir(void);
+int    worker_cache_has(const char *hash);
+/* Blank-separated hashes of every cached binary for MSG_CACHE_HAVE. malloc'd, "" if none. */
+char  *worker_cache_hash_list(void);
 
 /* exec.c: fork + execvp a staged job with §5A isolation and §5B output capture */
 #define EXEC_JOB_USER      "nobody"     /* unprivileged user every job runs as */
