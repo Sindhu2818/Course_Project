@@ -178,8 +178,8 @@ Shared live checklist: https://claude.ai/artifact/YTUXgqjBWGgbi6ojHjM3e1 (tick b
 - [ ] Worker reconnect gets a new ID; its old jobs are handled correctly
 
 **Pavan**
-- [ ] Zombie check (`ps`) after cancels and timeouts on Linux and macOS
-- [ ] Telemetry figures sanity-checked against `top` on both OSes
+- [x] Zombie check (`ps`) after cancels and timeouts on Linux and macOS
+- [x] Telemetry figures sanity-checked against `top` on both OSes
 
 **Sindhu**
 - [ ] `tests/m2_check.sh`
