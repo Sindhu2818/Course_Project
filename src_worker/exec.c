@@ -147,7 +147,10 @@ static void run_child(const worker_job_spec_t *spec) {
      * monitor.c can tell a CPU-limit kill apart and report it as a timeout. */
     rlim_t cpu = (rlim_t)spec->time_limit_s;
     child_setrlimit(RLIMIT_CPU, cpu, cpu + 1, "RLIMIT_CPU");
-    rlim_t mem = (rlim_t)spec->ram_mb * 1024 * 1024;
+    /* Give RLIMIT_AS 32 MB of headroom above -ram so jobs that ignore malloc()==NULL
+     * (like sample_test/leak) still cross -ram in RSS and get killed by the RSS watchdog
+     * with "Memory limit exceeded", while RLIMIT_AS still caps runaway virtual allocations. */
+    rlim_t mem = ((rlim_t)spec->ram_mb + 32) * 1024 * 1024;
     child_setrlimit(RLIMIT_AS, mem, mem, "RLIMIT_AS");
     child_setrlimit(RLIMIT_NPROC, (rlim_t)EXEC_NPROC_LIMIT, (rlim_t)EXEC_NPROC_LIMIT, "RLIMIT_NPROC");
 
