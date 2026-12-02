@@ -218,6 +218,7 @@ static int start_job(job_t *j, worker_t *w, const worker_t *runner_up, const cha
     worker_allocate(w, j);
     if (sched_assign_job(w, j) == 0) {
         j->nomatch_logged = 0;
+        j->exclude_worker = 0;                      /* §14: the migrate exclusion is for one placement only */
         user_load_t *u = user_slot(j->owner);       /* §11: count it for the rest of this pass */
         if (u) { u->running_cores += j->cores; if (u->queued > 0) u->queued--; }
         return 0;

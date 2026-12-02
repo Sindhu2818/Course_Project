@@ -112,7 +112,11 @@ void preempt_requeue_victim(job_t *v) {
     v->reason[0] = '\0';
     v->exit_code = 0;
     v->term_signal = 0;
-    notify_owner(v, "Job %d PREEMPTED by priority-1 Job %d, re-queued (no attempt used).", v->id, by);
+    if (v->ckpt_seq > 0)                    /* §14: it picks up from its last checkpoint */
+        notify_owner(v, "Job %d PREEMPTED by priority-1 Job %d, re-queued (no attempt used); it resumes from checkpoint #%d.",
+                     v->id, by, v->ckpt_seq);
+    else
+        notify_owner(v, "Job %d PREEMPTED by priority-1 Job %d, re-queued (no attempt used).", v->id, by);
 }
 
 /* A victim waits while its priority-1 job is still queued; once that job has

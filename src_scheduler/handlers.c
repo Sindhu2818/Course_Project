@@ -388,6 +388,8 @@ static void on_submit(conn_t *c, char *payload) {
 
 /* ------------------------------------------------------------- worker messages */
 
+static void migrate_requeue(job_t *j, int from_worker);   /* §14, below with on_migrate */
+
 /* "cpu=12 jobs=1\njob=<id> rss_kb=<n> cpu_ms=<n> faults=<n>\n..." (§4C, §5D) */
 static void on_heartbeat(conn_t *c, char *payload) {
     worker_t *w = worker_find(c->worker_id);
@@ -500,6 +502,13 @@ static void on_job_done(conn_t *c, char *payload) {
                  j->id, c->worker_id, job_state_name(j->state), j->worker_id);
         return;
     }
+
+    if (j->migrating && done_state == JOB_FAILED) {
+        migrate_requeue(j, c->worker_id);   /* §14: no attempt used, avoids this worker next time */
+        g_pass_wanted = 1;
+        return;
+    }
+    j->migrating = 0;                       /* finished on its own before the SIGTERM landed */
 
     if (j->preempted_for && done_state == JOB_FAILED && strstr(reason_str, "preempt")) {
         preempt_requeue_victim(j);          /* §10: no attempt used, held until its priority-1 job starts */
@@ -639,6 +648,7 @@ static void on_cancel(conn_t *c, char *payload) {
     }
 
     job_state_t prev = j->state;
+    j->migrating = 0;
     snprintf(j->reason, sizeof j->reason, "Cancelled by %s", c->user);
     j->end_ms = now_ms();
 
@@ -667,6 +677,68 @@ static void on_cancel(conn_t *c, char *payload) {
     deps_on_job_state(j);
 }
 
+/* "<job_id>" (§14): stop a RUNNING job (SIGTERM, SIGKILL 2 s later on the worker)
+ * and put it back in the queue with no attempt used. It goes back to QUEUED only
+ * when the worker reports the job gone, so its last checkpoint (saved on SIGTERM)
+ * has arrived first. The pass then avoids the worker it left if another qualifies. */
+static void resume_note(const job_t *j, char *buf, size_t cap) {
+    if (j->ckpt_seq > 0) snprintf(buf, cap, "resume from checkpoint #%d", j->ckpt_seq);
+    else                 snprintf(buf, cap, "restart from the beginning (no checkpoint yet)");
+}
+
+static void on_migrate(conn_t *c, char *payload) {
+    int id = -1;
+    if (parse_int(payload, 1, INT_MAX, &id) < 0) { conn_sendf(c, MSG_ERROR, "Usage: migrate <job_id>"); return; }
+    job_t *j = job_find(id);
+    if (!j) { conn_sendf(c, MSG_ERROR, "Job %d does not exist", id); return; }
+    if (j->state != JOB_RUNNING) {
+        conn_sendf(c, MSG_ERROR, "Job %d is not RUNNING (it is %s); only a RUNNING job can be migrated",
+                   j->id, job_state_name(j->state));
+        return;
+    }
+    if (j->migrating) { conn_sendf(c, MSG_ERROR, "Job %d is already being migrated", j->id); return; }
+    if (j->preempted_for) {
+        conn_sendf(c, MSG_ERROR, "Job %d is being preempted by Job %d and will be re-queued anyway",
+                   j->id, j->preempted_for);
+        return;
+    }
+    worker_t *w = worker_find(j->worker_id);
+    conn_t *wc = w ? conn_find(w->conn) : NULL;
+    if (!wc) { conn_sendf(c, MSG_ERROR, "Job %d: Worker %d is unreachable", j->id, j->worker_id); return; }
+
+    conn_sendf(wc, MSG_MIGRATE, "%d", j->id);
+    j->migrating = 1;
+    j->exclude_worker = w->id;
+    char note[64];
+    resume_note(j, note, sizeof note);
+    log_line(TAG, "Job %d MIGRATE requested by %s: stopping it on Worker %d (SIGTERM, SIGKILL after 2 s); it will %s",
+             j->id, c->user, w->id, note);
+    conn_sendf(c, MSG_MIGRATE_RESP, "[Client] Migrating Job %d off Worker %d. It will %s.", j->id, w->id, note);
+}
+
+/* The worker reported a migrating job gone: RUNNING -> QUEUED, no attempt used. */
+static void migrate_requeue(job_t *j, int from_worker) {
+    j->migrating = 0;
+    j->worker_id = 0;
+    j->rss_kb = 0;
+    j->have_telemetry = 0;
+    j->nomatch_logged = 0;
+    j->reason[0] = '\0';
+    j->exit_code = 0;
+    j->term_signal = 0;
+    job_set_state(j, JOB_QUEUED);
+    char note[64], detail[128];
+    resume_note(j, note, sizeof note);
+    snprintf(detail, sizeof detail, "migrated off Worker %d, no attempt used; will %s", from_worker, note);
+    log_job_state_change(j, JOB_RUNNING, JOB_QUEUED, detail);
+    if (j->ckpt_seq > 0)
+        notify_owner(j, "Job %d stopped on Worker %d and moved back to QUEUED; it resumes from checkpoint #%d.",
+                     j->id, from_worker, j->ckpt_seq);
+    else
+        notify_owner(j, "Job %d stopped on Worker %d and moved back to QUEUED; it has no checkpoint, so it restarts from the beginning.",
+                     j->id, from_worker);
+}
+
 /* ------------------------------------------------------------------ dispatch */
 
 static int is_client_request(uint16_t t) {
@@ -692,6 +764,7 @@ void handle_msg(conn_t *c, uint16_t type, char *payload, uint32_t len) {
         case MSG_CANCEL_REQ:      on_cancel(c, payload); return;
         case MSG_CRONS_REQ:       cron_handle_list(c); return;
         case MSG_CANCEL_CRON_REQ: cron_handle_cancel(c, payload); return;
+        case MSG_MIGRATE_REQ:     on_migrate(c, payload); return;
         default:
             if (is_client_request(type)) conn_sendf(c, MSG_ERROR, "Command not available yet");
             else conn_sendf(c, MSG_ERROR, "Unexpected message type %u from a client", type);

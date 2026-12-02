@@ -59,6 +59,7 @@ typedef struct job {
     int          worker_id;           /* 0 = not assigned */
     int          attempts;            /* worker-death retries used (§4C) */
     int          exclude_worker;      /* skip this worker if another qualifies (§14), 0 = none */
+    int          migrating;           /* MSG_MIGRATE sent; back to QUEUED when the worker reports (§14) */
     int          hash_tried;          /* bin_hash was computed for the §13 tiebreak (or cannot be) */
     int          nomatch_logged;      /* "waiting: no worker" already logged since it last changed */
 

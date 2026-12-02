@@ -128,6 +128,7 @@ void worker_rescue_jobs(worker_t *w) {
         if (!j || j->state != JOB_RUNNING || j->worker_id != w->id) continue;
 
         j->attempts++;
+        j->migrating = 0;                   /* a migrate in flight just becomes a normal rescue */
         job_set_state(j, JOB_LOST);
         log_job_state_change(j, JOB_RUNNING, JOB_LOST, "Worker died");
         j->worker_id = 0;
@@ -147,8 +148,12 @@ void worker_rescue_jobs(worker_t *w) {
         } else {
             job_set_state(j, JOB_QUEUED);
             log_job_state_change(j, JOB_LOST, JOB_QUEUED, "re-queued");
-            notify_owner(j, "Job %d LOST (Worker %d is DEAD), re-queued (attempt %d of %d used).",
-                         j->id, w->id, j->attempts, MAX_ATTEMPTS);
+            if (j->ckpt_seq > 0)            /* §14: picks up from its last checkpoint */
+                notify_owner(j, "Job %d LOST (Worker %d is DEAD), re-queued (attempt %d of %d used); it resumes from checkpoint #%d.",
+                             j->id, w->id, j->attempts, MAX_ATTEMPTS, j->ckpt_seq);
+            else
+                notify_owner(j, "Job %d LOST (Worker %d is DEAD), re-queued (attempt %d of %d used).",
+                             j->id, w->id, j->attempts, MAX_ATTEMPTS);
         }
     }
     g_pass_wanted = 1;
