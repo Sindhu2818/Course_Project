@@ -75,9 +75,12 @@ def dropped_connection():
     s = d3.Sched("PRIORITY")
     try:
         c = d3.client("lordz"); w = register()
-        w.close(); time.sleep(0.5)
-        check(state_of(c, w.id) == "DEAD", "dropped TCP connection -> DEAD at once")
-        check("connection lost" in s.text(), "reason logged")
+        t0 = time.time(); w.close(); time.sleep(0.5)
+        check(state_of(c, w.id) == "SUSPECTED", "dropped TCP connection -> SUSPECTED at once")
+        check("Worker %d -> SUSPECTED (connection lost)" % w.id in s.text(), "reason logged")
+        while state_of(c, w.id) != "DEAD" and time.time() - t0 < 9: time.sleep(0.2)
+        dt = time.time() - t0
+        check(state_of(c, w.id) == "DEAD" and 5 <= dt <= 8, "then DEAD when its heartbeats time out (%.1f s)" % dt)
     finally:
         s.stop()
 

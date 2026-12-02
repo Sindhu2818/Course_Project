@@ -72,8 +72,8 @@ def drain_then_die():
         w1 = worker("cores=1 ram=1000")
         j = submit(c, "cores=1 ram=100 time=60 prio=2"); assigned(w1)
         w1.send("DRAIN"); time.sleep(0.3)
-        w1.close(); time.sleep(0.5)
-        check(event(c, "re-queued"), "job is re-queued")
+        w1.close()
+        check(event(c, "re-queued", base.DEAD_WAIT), "job is re-queued after the heartbeat timeout")
         w2 = worker("cores=1 ram=1000")
         check(assigned(w2) == j, "job runs again on Worker %d" % w2.id)
     finally:
@@ -89,7 +89,9 @@ def reconnect():
         w1.close(); time.sleep(0.4)
         w2 = worker("cores=1 ram=1000")
         check(w2.id == w1.id + 1, "new registration gets ID %d" % w2.id)
-        check(assigned(w2) == j, "old job runs on the new ID")
+        end = time.time() + base.DEAD_WAIT       # old ID SUSPECTED, then DEAD and rescued; w2 keeps beating
+        while time.time() < end and quiet(w2, 1.0): w2.send("HEARTBEAT", "cpu=0 jobs=0")
+        check(assigned(w2) == j, "old job runs on the new ID once the old one is DEAD")
         check("Assigned to: Worker %d" % w2.id in status(c, j) and "Attempts: 2 / 3" in status(c, j),
               "status shows the new worker and attempt 2")
         check(nodes_state(c, w1.id) == "DEAD", "old ID stays DEAD")

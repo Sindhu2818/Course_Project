@@ -49,6 +49,15 @@ class Peer:
         return b
     def close(self): self.s.close()
 
+# §4C: a dropped worker is SUSPECTED at once and DEAD ~6 s after its last heartbeat.
+DEAD_WAIT = 9
+
+def recv_slow(peer, secs=DEAD_WAIT):
+    """recv() that waits long enough for a heartbeat timeout."""
+    old = peer.s.gettimeout(); peer.s.settimeout(secs)
+    try: return peer.recv()
+    finally: peer.s.settimeout(old)
+
 def client(name="lordz"):
     c = Peer(); r = c.ask("HELLO_CLIENT", name); assert r[0] == "HELLO_OK", r; return c
 
@@ -101,7 +110,8 @@ def run():
     check("1002" in r[1] and "8192 / 8192" in r[1], "nodes shows worker 1002")
     w2.close(); time.sleep(0.2)
     r = c.ask("NODES_REQ")
-    check(any(l.startswith("1002") and "DEAD" in l for l in r[1].splitlines()), "disconnected worker shows DEAD")
+    check(any(l.startswith("1002") and "SUSPECTED" in l for l in r[1].splitlines()),
+          "disconnected worker shows SUSPECTED (DEAD after the heartbeat timeout, see sched_day5)")
 
     print("submit / status")
     hello = os.path.abspath("tests/progs/hello")

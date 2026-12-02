@@ -238,6 +238,19 @@ static void proc_free(proc_t *p) {
 
 /* --------------------- 1. Sec 4C & 4D: Load-aware choice, recovery & rescue */
 
+/* Next message on fd within timeout_ms, while the fake workers in beat[] keep
+ * heartbeating once a second: a dropped worker only turns DEAD when its
+ * heartbeats time out (~6 s, §4C), and the live ones must stay ALIVE meanwhile. */
+static int recv_beating(int fd, msg_t *m, int timeout_ms, const int *beat, int nbeat) {
+    long deadline = now_ms() + timeout_ms;
+    for (;;) {
+        for (int i = 0; i < nbeat; i++) send_msg(beat[i], MSG_HEARTBEAT, "cpu=5 jobs=1\n", 13);
+        long left = deadline - now_ms();
+        if (left <= 0) { m->payload = NULL; return -1; }
+        if (recv_msg_timeout(fd, m, left < 1000 ? (int)left : 1000) == 0) return 0;
+    }
+}
+
 static void test_load_aware_and_fault_tolerance(int port, int dport) {
     printf("=== 1. Sec 4C & 4D: Load-Aware Choice, Heartbeat Recovery & FAILED_PERMANENT ===\n");
     char port_s[16], dport_s[16];
@@ -305,16 +318,21 @@ static void test_load_aware_and_fault_tolerance(int port, int dport) {
 
     /* Now drop w2 (attempt 1 lost -> rescues onto w1 as attempt 2), then drop w1
      * (attempt 2 lost -> rescues onto w3 as attempt 3), then drop w3 -> FAILED_PERMANENT! */
+    int live[1] = { w1 };
     close(w2);
     check(recv_msg_timeout(c, &m, 3000) == 0 && m.type == MSG_EVENT &&
-          !strcmp(m.payload, "WARNING: Worker 1002 DEAD."),
-          "dropped Worker 1002 triggers 'WARNING: Worker 1002 DEAD.'");
+          !strcmp(m.payload, "WARNING: Worker 1002 SUSPECTED (connection lost)."),
+          "dropped Worker 1002 is SUSPECTED at once");
     msg_free(&m);
-    check(recv_msg_timeout(c, &m, 3000) == 0 && m.type == MSG_EVENT &&
+    check(recv_beating(c, &m, 9000, live, 1) == 0 && m.type == MSG_EVENT &&
+          !strcmp(m.payload, "WARNING: Worker 1002 DEAD."),
+          "then 'WARNING: Worker 1002 DEAD.' when its heartbeats time out");
+    msg_free(&m);
+    check(recv_beating(c, &m, 3000, live, 1) == 0 && m.type == MSG_EVENT &&
           strstr(m.payload, "re-queued (attempt 1 of 3 used)") != NULL,
           "Job 1 rescued (attempt 1 of 3 used)");
     msg_free(&m);
-    check(recv_msg_timeout(c, &m, 3000) == 0 && m.type == MSG_EVENT &&
+    check(recv_beating(c, &m, 3000, live, 1) == 0 && m.type == MSG_EVENT &&
           !strcmp(m.payload, "Job 1 (attempt 2) RUNNING on Worker 1001."),
           "Job 1 (attempt 2) automatically starts on Worker 1001");
     msg_free(&m);
@@ -325,17 +343,20 @@ static void test_load_aware_and_fault_tolerance(int port, int dport) {
     recv_msg_timeout(w3, &m, 3000); msg_free(&m);
     send_msg(w3, MSG_HEARTBEAT, "cpu=5 jobs=0\n", 13);
 
+    int live3[1] = { w3 };
     close(w1);
-    recv_msg_timeout(c, &m, 3000); msg_free(&m); /* WARNING DEAD 1001 */
-    recv_msg_timeout(c, &m, 3000); msg_free(&m); /* LOST attempt 2 */
-    check(recv_msg_timeout(c, &m, 3000) == 0 && m.type == MSG_EVENT &&
+    recv_msg_timeout(c, &m, 3000); msg_free(&m);           /* WARNING SUSPECTED 1001 */
+    recv_beating(c, &m, 9000, live3, 1); msg_free(&m);     /* WARNING DEAD 1001 */
+    recv_beating(c, &m, 3000, live3, 1); msg_free(&m);     /* LOST attempt 2 */
+    check(recv_beating(c, &m, 3000, live3, 1) == 0 && m.type == MSG_EVENT &&
           !strcmp(m.payload, "Job 1 (attempt 3) RUNNING on Worker 1003."),
           "Job 1 (attempt 3) starts on Worker 1003");
     msg_free(&m);
     recv_msg_timeout(w3, &m, 3000); msg_free(&m); /* ASSIGN_JOB */
 
     close(w3);
-    recv_msg_timeout(c, &m, 3000); msg_free(&m); /* WARNING DEAD 1003 */
+    recv_msg_timeout(c, &m, 3000); msg_free(&m); /* WARNING SUSPECTED 1003 */
+    recv_msg_timeout(c, &m, 9000); msg_free(&m); /* WARNING DEAD 1003 */
     check(recv_msg_timeout(c, &m, 3000) == 0 && m.type == MSG_EVENT &&
           strstr(m.payload, "FAILED_PERMANENT") != NULL,
           "3rd worker loss marks Job 1 FAILED_PERMANENT and notifies owner");
@@ -477,7 +498,7 @@ static void test_fault_matrix_logs_cancel_and_drain(int port, int dport) {
           proc_wait_for(&lordz, "[Event] Job 1 RUNNING -> CANCELLED (requested by mdot).", 2000),
           "Sec 5C & 6: cancel during 'logs -f' prints footer, pushes CANCELLED event, and restores prompt");
 
-    /* 3B. `kill -9` Worker 1001 mid-job -> immediate rescue onto Worker 1002 */
+    /* 3B. `kill -9` Worker 1001 mid-job -> SUSPECTED, DEAD after the heartbeat timeout, rescue onto Worker 1002 */
     proc_clear_out(&lordz);
     proc_write(&lordz, "submit ./tests/progs/sleeper -cores 1 -ram 128 -time 20 -prio 1\n");
     check(proc_wait_for(&lordz, "[Event] Job 2 RUNNING on Worker ", 3000),
@@ -494,9 +515,10 @@ static void test_fault_matrix_logs_cancel_and_drain(int port, int dport) {
 
     char expect_run2[80];
     snprintf(expect_run2, sizeof expect_run2, "[Event] Job 2 (attempt 2) RUNNING on Worker %d.", survivor_id);
-    check(proc_wait_for(&lordz, "DEAD.", 3000) &&
+    check(proc_wait_for(&lordz, "SUSPECTED (connection lost).", 3000) &&
+          proc_wait_for(&lordz, "DEAD.", 9000) &&
           proc_wait_for(&lordz, expect_run2, 3000),
-          "Sec 4C: kill -9 mid-job immediately warns owner and rescues Job 2 onto Worker %d", survivor_id);
+          "Sec 4C: kill -9 mid-job warns owner SUSPECTED, then DEAD, and rescues Job 2 onto Worker %d", survivor_id);
 
     /* 3C. Sec 9: Initiate `drain` on the survivor worker MID-JOB!
      * Survivor must finish Job 2 (`COMPLETED`), then exit with code 0. */

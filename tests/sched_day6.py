@@ -23,8 +23,10 @@ def retry_chain():
             check(assigned(w) == j, "attempt %d: job %d assigned to Worker %d" % (n, j, w.id))
             ev = c.recv()[1]
             check("RUNNING on Worker %d" % w.id in ev and (n == 1 or "attempt %d" % n in ev), "event: %s" % ev)
-            w.close(); time.sleep(0.4)
+            w.close()
             warn = c.recv()[1]
+            check(warn == "WARNING: Worker %d SUSPECTED (connection lost)." % w.id, "event: %s" % warn)
+            warn = base.recv_slow(c)[1]
             check(warn == "WARNING: Worker %d DEAD." % w.id, "event: %s" % warn)
             ev = c.recv()[1]
             if n < 3:
@@ -67,8 +69,9 @@ def bypass_cap():
         for _ in range(1024):
             submit(c, "cores=1 ram=100 time=60 prio=2")
         check(c.ask("SUBMIT", "cores=1 ram=100 time=60 prio=2\nls") == ("SUBMIT_REJECT", "QUEUE_FULL"), "queue is full")
-        w.close(); time.sleep(0.5)
-        check(c.recv()[1] == "WARNING: Worker %d DEAD." % w.id, "owner is warned the worker is DEAD")
+        w.close()
+        check(c.recv()[1] == "WARNING: Worker %d SUSPECTED (connection lost)." % w.id, "owner is warned the worker is SUSPECTED")
+        check(base.recv_slow(c)[1] == "WARNING: Worker %d DEAD." % w.id, "then that it is DEAD")
         check("re-queued" in c.recv()[1], "owner is told the job was re-queued")
         check("Status: QUEUED" in status(c, j), "the rescued job is QUEUED although the queue was full")
     finally:

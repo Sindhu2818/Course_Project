@@ -580,13 +580,14 @@ static void test_cascading_cancellation(int port, int dport) {
     check(pclient_wait_event(&c1, "Job 8 WAITING -> CANCELLED (dependency Job 5 CANCELLED).", 2000),
           "Sec 8: cancelling RUNNING Job 5 cascades WAITING -> CANCELLED to Job 8");
 
-    /* 3C. Worker deaths: LOST retries keep dependent WAITING, 3rd loss (FAILED_PERMANENT) cascades */
+    /* 3C. Worker deaths: LOST retries keep dependent WAITING, 3rd loss (FAILED_PERMANENT) cascades.
+     * A dropped worker turns DEAD when its heartbeats time out (~6 s, §4C), hence the 9 s waits. */
     (void)pclient_req(&c1, MSG_SUBMIT, "cores=1 ram=64 time=30 prio=2\nls", &r); msg_free(&r);
     check(expect_assigned_job(w1, 1500) == 9, "Job 9 (attempt 1) RUNNING on Worker 1001");
     (void)pclient_req(&c1, MSG_SUBMIT, "cores=1 ram=64 time=30 prio=2 depends=9\nls", &r); msg_free(&r);
 
     close(w1);
-    check(pclient_wait_event(&c1, "Job 9 LOST (Worker 1001 is DEAD), re-queued (attempt 1 of 3 used).", 2000),
+    check(pclient_wait_event(&c1, "Job 9 LOST (Worker 1001 is DEAD), re-queued (attempt 1 of 3 used).", 9000),
           "Worker 1001 died -> Job 9 rescued (attempt 1 of 3 used)");
     check(pclient_req(&c1, MSG_STATUS_REQ, "10", &r) == 0 &&
           strstr(r.payload, "[Job 10] Status: WAITING") != NULL,
@@ -596,13 +597,13 @@ static void test_cascading_cancellation(int port, int dport) {
     int w2 = register_mock_worker(port, 4, 2048, 0, NULL);
     check(expect_assigned_job(w2, 1500) == 9, "Job 9 (attempt 2) RUNNING on Worker 1002");
     close(w2);
-    check(pclient_wait_event(&c1, "re-queued (attempt 2 of 3 used).", 2000),
+    check(pclient_wait_event(&c1, "re-queued (attempt 2 of 3 used).", 9000),
           "Worker 1002 died -> Job 9 rescued (attempt 2 of 3 used)");
 
     int w3 = register_mock_worker(port, 4, 2048, 0, NULL);
     check(expect_assigned_job(w3, 1500) == 9, "Job 9 (attempt 3) RUNNING on Worker 1003");
     close(w3);
-    check(pclient_wait_event(&c1, "Job 9 FAILED_PERMANENT.", 2000) &&
+    check(pclient_wait_event(&c1, "Job 9 FAILED_PERMANENT.", 9000) &&
           pclient_wait_event(&c1, "Job 10 WAITING -> CANCELLED (dependency Job 9 FAILED_PERMANENT).", 2000),
           "Sec 8: 3rd worker death marks Job 9 FAILED_PERMANENT and cascades CANCELLED to Job 10");
 

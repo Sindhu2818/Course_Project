@@ -130,6 +130,9 @@ def aging():
         check("priority 3 (effective 2)" in status(c, old), "prio 3 job is effective 2 after 10 s")
         nap(w, max(0, 20.4 - (time.time() - t0)))
         check("priority 3 (effective 1)" in status(c, old), "and effective 1 after 20 s")
+        log = s.text()
+        check("Job %d aged: priority 3 -> 2" % old in log and "Job %d aged: priority 2 -> 1" % old in log
+              and log.count("Job %d aged:" % old) == 2, "scheduler logs each aging step once")
         new = submit(c, "cores=1 ram=100 time=5 prio=1")
         done(w, blocker); c.recv()
         check(assigned(w) == old, "aged prio 3 job beats a newer prio 1 job (tie -> older first)")

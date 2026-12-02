@@ -167,8 +167,8 @@ Start a scheduler, two workers and a client as above (on one machine, give each 
 
 | Feature | Try it |
 |---|---|
-| Scheduling, aging (§4B) | Start the scheduler with `PRIORITY`, fill a worker, submit `-prio 3` then `-prio 1` jobs; `status` shows the aged `(effective N)` priority after 10 s. |
-| Fault tolerance (§4C) | Kill a worker with a running job: `nodes` shows `SUSPECTED`, then `DEAD` after ~6 s, and the job is re-queued (`Attempts: 2 / 3`). |
+| Scheduling, aging (§4B) | Start the scheduler with `PRIORITY`, fill a worker, submit `-prio 3` then `-prio 1` jobs; `status` shows the aged `(effective N)` priority after 10 s, and the scheduler logs `Job N aged: priority 3 -> 2`. |
+| Fault tolerance (§4C) | Kill a worker with a running job: `nodes` shows `SUSPECTED` at once (a dropped connection counts as missed heartbeats), then `DEAD` ~6 s after its last heartbeat, and the job is re-queued (`Attempts: 2 / 3`). |
 | Limits, diagnosis (§5A, §5E) | `submit ./tests/progs/mem_leak ...`, `./tests/progs/segfault`, `./tests/progs/infinite_loop -time 3`; `status` gives the reason. |
 | Logs (§6) | `logs <id> -f` while `./tests/progs/sleeper` runs; Ctrl+C stops following. |
 | Cancel (§5C) | `cancel <id>` on a queued or running job. |

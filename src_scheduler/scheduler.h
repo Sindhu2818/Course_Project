@@ -54,6 +54,7 @@ typedef struct job {
     /* scheduling (§4) */
     long         submit_ms;           /* submission time: FIFO order and tiebreak */
     long         queued_since_ms;     /* aging baseline (§4B) */
+    int          aged_logged;         /* effective priority last logged as "aged" (0 = none since QUEUED) */
     long         start_ms;
     long         end_ms;
     int          worker_id;           /* 0 = not assigned */

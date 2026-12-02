@@ -44,6 +44,19 @@ static int cmp_fifo(const void *a, const void *b) {
     return x->id - y->id;               /* ids grow with submission: exact tiebreak */
 }
 
+/* §4B, §7: one line each time a waiting job's effective priority improves. */
+static void log_aging(job_t **q, int n) {
+    for (int i = 0; i < n; i++) {
+        job_t *j = q[i];
+        int eff = job_effective_prio(j, pass_now);
+        int last = j->aged_logged ? j->aged_logged : j->prio;
+        if (eff >= last) continue;
+        log_line(TAG, "Job %d aged: priority %d -> %d (waiting %lds, submitted at %d)",
+                 j->id, last, eff, (pass_now - j->queued_since_ms) / 1000, j->prio);
+        j->aged_logged = eff;
+    }
+}
+
 static int cmp_priority(const void *a, const void *b) {
     const job_t *x = *(job_t *const *)a, *y = *(job_t *const *)b;
     int px = job_effective_prio(x, pass_now), py = job_effective_prio(y, pass_now);
@@ -69,6 +82,7 @@ static int ordered_queue(job_t ***out) {
         buf[n++] = j;
     }
     qsort(buf, (size_t)n, sizeof *buf, g_cfg.algo == ALGO_FIFO ? cmp_fifo : cmp_priority);
+    if (g_cfg.algo != ALGO_FIFO) log_aging(buf, n);
     *out = buf;
     return n;
 }

@@ -66,7 +66,7 @@ int job_state_is_terminal(job_state_t s) {
 void job_set_state(job_t *j, job_state_t s) {
     if (counts_against_queue(j->state)) nqueued--;
     if (counts_against_queue(s))        nqueued++;
-    if (s == JOB_QUEUED && j->state != JOB_QUEUED) j->queued_since_ms = now_ms();
+    if (s == JOB_QUEUED && j->state != JOB_QUEUED) { j->queued_since_ms = now_ms(); j->aged_logged = 0; }
     j->state = s;
     if (job_state_is_terminal(s)) logbuf_finish(j);
 }

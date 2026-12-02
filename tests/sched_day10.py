@@ -126,7 +126,7 @@ def resume_after_dead_worker():
         j = submit(c, SPEC); w1.recv()
         ckpt(w1, j, 1, b"7\n"); time.sleep(0.2)
         w1.close()
-        check(event(c, "resumes from checkpoint #1"), "LOST event says it resumes from checkpoint #1")
+        check(event(c, "resumes from checkpoint #1", base.DEAD_WAIT), "LOST event says it resumes from checkpoint #1")
         w2 = worker("cores=1 ram=1000")
         (t1, b1), (t2, b2) = next_frames(w2, 2)
         check(t1 == "CHECKPOINT" and b1 == "%d 1\n7\n" % j and t2 == "ASSIGN_JOB", "checkpoint, then ASSIGN_JOB")

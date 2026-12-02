@@ -819,9 +819,18 @@ void handle_close(conn_t *c) {
             /* §9: a drained worker leaves on purpose; there is nothing to rescue. */
             worker_set_state(w, WORKER_DEAD, "drained and exited");
         } else if (w && w->state != WORKER_DEAD) {
-            worker_set_state(w, WORKER_DEAD, "connection lost");
-            worker_notify_job_owners(w, "WARNING: Worker %d DEAD.", w->id);
-            worker_rescue_jobs(w);
+            /* §4C: a dropped connection counts as missed heartbeats, not instant death.
+             * The worker goes SUSPECTED now, and workers_check_heartbeats() declares it
+             * DEAD and rescues its jobs about 6 s after its last heartbeat, as in the
+             * spec's example session. It can't come back under this ID: it has no
+             * connection, and a reconnecting worker registers with a new ID. */
+            if (w->state == WORKER_ALIVE) {
+                worker_set_state(w, WORKER_SUSPECTED, "connection lost");
+                worker_notify_job_owners(w, "WARNING: Worker %d SUSPECTED (connection lost).", w->id);
+            } else {
+                log_line(TAG, "Worker %d connection lost (%s); DEAD when its heartbeats time out",
+                         w->id, worker_state_name(w->state));
+            }
         }
         if (w) w->conn = -1;
     }
