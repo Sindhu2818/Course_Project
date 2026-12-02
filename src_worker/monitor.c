@@ -11,6 +11,10 @@
  *  - On the same 500 ms tick each job's RSS, CPU time and page faults are
  *    sampled (telemetry.c) for the heartbeat, and the peak RSS is kept for the
  *    final report (§5D).
+ *  - Also every 500 ms, stat() each job's $OSN_CHECKPOINT_DIR/state. When its
+ *    inode, mtime or size changed, read it and send it as MSG_CHECKPOINT (§14).
+ *    A job that exits gets one last look before JOB_DONE, so the checkpoint it
+ *    saved on SIGTERM reaches the scheduler before the job dir is removed.
  */
 #define _XOPEN_SOURCE 700
 #define _DEFAULT_SOURCE
@@ -25,6 +29,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -32,6 +37,15 @@
 #include <unistd.h>
 
 #define OUTPUT_CHUNK (64 * 1024)        /* max bytes per JOB_OUTPUT frame */
+#define CKPT_MAX_BYTES (1024 * 1024)    /* §14: checkpoints are meant to be a few KB; refuse silly ones */
+
+/* What the last checkpoint file looked like, to spot a new one by stat() alone. */
+typedef struct {
+    int       seen;                     /* a state file existed at the last look */
+    ino_t     ino;                      /* rename() of a fresh temp file changes the inode */
+    long long mtime_ns;
+    off_t     size;
+} ckpt_stamp_t;
 
 typedef struct {
     int       used;
@@ -48,6 +62,9 @@ typedef struct {
     job_usage_t usage;                  /* latest telemetry sample (§5D) */
     long      peak_rss_kb;              /* highest RSS seen while sampling */
     long long kill_at_ms;               /* migrate: SIGKILL at this time if SIGTERM was ignored (0 = none) */
+    ckpt_stamp_t ckpt;                  /* §14: last checkpoint file seen */
+    int       ckpt_seq;                 /* checkpoints sent for this job by this worker */
+    int       ckpt_too_big;             /* already warned about an oversized checkpoint */
 } mjob_t;
 
 /* §5E: signal number -> "SIGSEGV (Segmentation fault)" style text. */
@@ -116,6 +133,84 @@ static mjob_t *find_pid(pid_t pid) {
     return NULL;
 }
 
+/* ---- checkpoint watcher (§14) ---- */
+
+static void ckpt_path(const mjob_t *j, char *buf, size_t cap) {
+    snprintf(buf, cap, "%s/%s/%s", j->job_dir, CKPT_SUBDIR, CKPT_FILE);
+}
+
+static long long stat_mtime_ns(const struct stat *st) {
+#ifdef __APPLE__
+    return (long long)st->st_mtimespec.tv_sec * 1000000000LL + st->st_mtimespec.tv_nsec;
+#else
+    return (long long)st->st_mtim.tv_sec * 1000000000LL + st->st_mtim.tv_nsec;
+#endif
+}
+
+/* Current stamp of the job's state file; seen = 0 if there is none. */
+static ckpt_stamp_t ckpt_stamp(const mjob_t *j) {
+    ckpt_stamp_t s = {0};
+    char path[PATH_MAX + 64];
+    ckpt_path(j, path, sizeof path);
+    struct stat st;
+    if (stat(path, &st) == 0 && S_ISREG(st.st_mode)) {
+        s.seen = 1;
+        s.ino = st.st_ino;
+        s.mtime_ns = stat_mtime_ns(&st);
+        s.size = st.st_size;
+    }
+    return s;
+}
+
+/* If the state file changed since the last look, send it. -1 on a socket error. */
+static int check_checkpoint(int fd, mjob_t *j, const char *tag) {
+    ckpt_stamp_t now = ckpt_stamp(j);
+    if (!now.seen) return 0;
+    if (j->ckpt.seen && now.ino == j->ckpt.ino && now.mtime_ns == j->ckpt.mtime_ns && now.size == j->ckpt.size)
+        return 0;
+    j->ckpt = now;
+    if (now.size > CKPT_MAX_BYTES) {
+        if (!j->ckpt_too_big)
+            log_line(tag, "WARNING: Job %d: checkpoint is %lld bytes, over the %d byte limit; not sent.",
+                     j->id, (long long)now.size, CKPT_MAX_BYTES);
+        j->ckpt_too_big = 1;
+        return 0;
+    }
+
+    char path[PATH_MAX + 64];
+    ckpt_path(j, path, sizeof path);
+    int cf = open(path, O_RDONLY);
+    if (cf < 0) return 0;               /* replaced between stat and open: next tick */
+    char hdr[48];
+    int hl = snprintf(hdr, sizeof hdr, "%d %d\n", j->id, j->ckpt_seq + 1);
+    size_t cap = (size_t)hl + (size_t)now.size + 1;
+    char *frame = malloc(cap);
+    if (!frame) { close(cf); return 0; }
+    memcpy(frame, hdr, (size_t)hl);
+    size_t got = 0;
+    for (;;) {                          /* read what is there now, even if it grew */
+        if ((size_t)hl + got == cap) break;
+        ssize_t n = read(cf, frame + hl + got, cap - (size_t)hl - got);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        got += (size_t)n;
+    }
+    close(cf);
+
+    int rc = 0;
+    if (fd >= 0) {
+        if (send_msg(fd, MSG_CHECKPOINT, frame, (uint32_t)((size_t)hl + got)) < 0) {
+            log_line(tag, "WARNING: Job %d: failed to send checkpoint.", j->id);
+            rc = -1;
+        } else {
+            j->ckpt_seq++;
+            log_line(tag, "Job %d: checkpoint #%d (%zu bytes) sent to the scheduler.", j->id, j->ckpt_seq, got);
+        }
+    }
+    free(frame);
+    return rc;
+}
+
 int monitor_add(const worker_job_spec_t *spec, pid_t pid) {
     for (int i = 0; i < MONITOR_MAX_JOBS; i++) {
         mjob_t *j = &g_mjobs[i];
@@ -129,6 +224,8 @@ int monitor_add(const worker_job_spec_t *spec, pid_t pid) {
         j->deadline_ms = monitor_now_ms() + (long long)spec->time_limit_s * 1000;
         snprintf(j->job_dir, sizeof j->job_dir, "%s", spec->job_dir);
         if (!spec->is_path_cmd && strcmp(spec->hash, "-")) snprintf(j->hash, sizeof j->hash, "%s", spec->hash);
+        /* A checkpoint restored before exec is the scheduler's own copy: don't send it back. */
+        j->ckpt = ckpt_stamp(j);
         g_count++;
         return 0;
     }
@@ -215,6 +312,7 @@ static void finish_job(int fd, mjob_t *j, int status, const struct rusage *ru, c
 
     if (fd >= 0) {
         send_new_output(fd, j, tag);
+        check_checkpoint(fd, j, tag);   /* §14: e.g. the one saved on SIGTERM during a migrate */
         if (send_msgf(fd, MSG_JOB_DONE,
                       "id=%d state=%s exit=%d sig=%d peak_rss_kb=%ld cpu_ms=%ld faults=%ld\n%s",
                       j->id, ok ? "COMPLETED" : "FAILED", exit_code, sig,
@@ -292,8 +390,11 @@ void monitor_tick(int sched_fd, const char *tag) {
     }
     if (now >= g_next_tail_ms) {
         sample_all(tag);
-        for (int i = 0; i < MONITOR_MAX_JOBS; i++)
-            if (g_mjobs[i].used && sched_fd >= 0) send_new_output(sched_fd, &g_mjobs[i], tag);
+        for (int i = 0; i < MONITOR_MAX_JOBS; i++) {
+            if (!g_mjobs[i].used || sched_fd < 0) continue;
+            send_new_output(sched_fd, &g_mjobs[i], tag);
+            check_checkpoint(sched_fd, &g_mjobs[i], tag);   /* §14: every 500 ms */
+        }
         g_next_tail_ms = now + MONITOR_TAIL_MS;
     }
 }

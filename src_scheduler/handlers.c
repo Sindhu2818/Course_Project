@@ -236,6 +236,10 @@ static void on_status(conn_t *c, char *payload) {
             sb_printf(&b, "\n[Job %d] Exit Code: %d", j->id, j->exit_code);
     }
     if (j->reason[0]) sb_printf(&b, "\n[Job %d] Reason: %s", j->id, j->reason);
+    if (j->ckpt_seq > 0) {                  /* §14: latest checkpoint: number, size, age */
+        long age_s = (now_ms() - j->ckpt_ms) / 1000;
+        sb_printf(&b, "\n[Job %d] Checkpoint: #%d, %zu bytes, %lds ago", j->id, j->ckpt_seq, j->ckpt_len, age_s);
+    }
     if (b.s) conn_send(c, MSG_STATUS_RESP, b.s, (uint32_t)b.len);
     else     conn_sendf(c, MSG_ERROR, "Scheduler out of memory");
     free(b.s);
@@ -790,8 +794,11 @@ void handle_msg(conn_t *c, uint16_t type, char *payload, uint32_t len) {
         if (w && sscanf(payload, "%d %64s", &id, hash) == 2) sched_on_cache_miss(w, id, hash);
         return;
     }
-    case MSG_CHECKPOINT:                    /* §14 */
+    case MSG_CHECKPOINT: {                  /* §14 */
+        worker_t *w = worker_find(c->worker_id);
+        if (w) ckpt_on_msg(w, payload, len);
         return;
+    }
     default:
         log_line(TAG, "Ignoring unexpected message type %u from Worker %d", type, c->worker_id);
         return;

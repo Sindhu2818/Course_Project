@@ -84,11 +84,11 @@ typedef struct job {
     /* executable caching (§13) */
     char         bin_hash[HASH_HEX_LEN + 1];
 
-    /* checkpoints (§14) */
+    /* checkpoints (§14): latest one only, numbered by the scheduler from 1 */
     void        *ckpt_data;
     size_t       ckpt_len;
-    int          ckpt_seq;
-    long         ckpt_ms;
+    int          ckpt_seq;            /* 0 = none yet */
+    long         ckpt_ms;             /* when it arrived (for the age in `status`) */
 
     /* live telemetry from heartbeats (§5D) */
     long         rss_kb;
@@ -266,5 +266,10 @@ int  sched_send_assign_job(worker_t *w, const job_t *j, const void *bin_data, si
 int  sched_assign_job(worker_t *w, job_t *j);
 int  sched_hash_binary(job_t *j);               /* fills j->bin_hash once; 1 if the job has a hash */
 void sched_on_cache_miss(worker_t *w, int job_id, const char *hash);   /* §13: resend the full file */
+
+/* ckpt.c: latest checkpoint per job, kept in memory and restored on the next worker (§14) */
+#define CKPT_MAX_BYTES (1024u * 1024u)  /* checkpoints are meant to be a few KB */
+void ckpt_on_msg(worker_t *w, char *payload, uint32_t len);   /* MSG_CHECKPOINT from a worker */
+int  ckpt_send(conn_t *c, const job_t *j);   /* before ASSIGN_JOB; 0 if sent or none, -1 on error */
 
 #endif

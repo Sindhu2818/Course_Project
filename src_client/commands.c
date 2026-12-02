@@ -61,6 +61,7 @@ static void print_help(void) {
     puts("  cancel <job_id>              cancel a job");
     puts("  crons                        list recurring cron templates");
     puts("  cancel-cron <template_id>    stop future runs of a cron template");
+    puts("  migrate <job_id>             move a RUNNING job to another worker (resumes from its checkpoint)");
     puts("  help, exit");
 }
 
@@ -279,6 +280,11 @@ cmd_result_t cmd_handle_line(client_t *c, char *line) {
         }
         char p[32]; snprintf(p, sizeof p, "%d", id);
         return send_cmd(c, MSG_CANCEL_CRON_REQ, p);
+    }
+    if (!strcmp(line, "migrate")) {                /* §14 */
+        if (need_job_id(rest, &id, "migrate") < 0) return CMD_LOCAL;
+        char p[32]; snprintf(p, sizeof p, "%d", id);
+        return send_cmd(c, MSG_MIGRATE_REQ, p);
     }
     if (!strcmp(line, "help")) {
         if (*rest) { printf("[Client] Usage: help\n"); return CMD_LOCAL; }

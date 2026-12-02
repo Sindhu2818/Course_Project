@@ -158,7 +158,10 @@ int sched_assign_job(worker_t *w, job_t *j) {
     if (sched_load_binary(j, &bin_data, &bin_len) < 0) return -1;
     if (bin_len > 0) sha256_hex(bin_data, bin_len, j->bin_hash);   /* §13: hash by content */
     else j->bin_hash[0] = '\0';
-    int rc = sched_send_assign_job(w, j, bin_data, bin_len);
+    /* p.18 "After a worker is chosen": the saved checkpoint first (§14), then the binary. */
+    conn_t *wc = conn_find(w->conn);
+    int rc = wc ? ckpt_send(wc, j) : -1;
+    if (rc == 0) rc = sched_send_assign_job(w, j, bin_data, bin_len);
     free(bin_data);
     if (rc < 0) return -1;
 

@@ -61,6 +61,7 @@ void display_message(client_t *c, const msg_t *m) {
     case MSG_CANCEL_RESP:
     case MSG_CRONS_RESP:
     case MSG_CANCEL_CRON_RESP:
+    case MSG_MIGRATE_RESP:
         if (c->discard_replies > 0) { c->discard_replies--; break; }
         if (idle(c)) fputs("\r\033[K", stdout);
         printf("%s\n", m->payload);

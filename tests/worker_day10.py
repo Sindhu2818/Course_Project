@@ -46,13 +46,41 @@ def main():
         print("fresh start and env")
         assign(c, 2, CK)
         check("starting from scratch" in output(c, 2, "scratch"), "job 2 without a checkpoint starts from scratch")
+        print("checkpoint watcher")
+        ck = []
+        def collect(until, limit=8):
+            """Read frames until a JOB_DONE for job 2 or until_text; keep job 2's checkpoints."""
+            end = time.time() + limit
+            while time.time() < end:
+                t, p = c.recv()
+                if t == "CHECKPOINT" and p.startswith(b"2 "): ck.append(p)
+                if t == "JOB_DONE" and p.startswith(b"id=2 "): return p.decode()
+                if until and len(ck) >= until: return None
+            return None
+        collect(2)
+        check(len(ck) >= 2, "a running job's checkpoints are sent as they change (%d so far)" % len(ck))
+        if ck:
+            hdr, body = ck[-1].split(b"\n", 1)
+            check(hdr == b"2 %d" % len(ck) and body.strip().isdigit(), "frame is '<job_id> <seq>\\n<state bytes>' -> %r" % ck[-1])
         print("migrate")
-        time.sleep(2.3)
         c.send("MIGRATE", "2")
-        r, p = w6.job_done(c, 2)
-        check("Migrated to another worker" in r and "sig=" in p, "job 2 stops with the migrate reason -> %r" % r)
-        st = open("/tmp/osn_job_2/checkpoint/state").read().split()[0] if os.path.exists("/tmp/osn_job_2/checkpoint/state") else None
-        check(st is not None and int(st) >= 2, "its last checkpoint (step %s) is on disk for the scheduler to collect" % st)
+        n_before = len(ck)
+        p = collect(0)
+        r = p.split("\n", 1)[1] if p and "\n" in p else ""
+        check(p is not None and "Migrated to another worker" in r and "sig=" in p, "job 2 stops with the migrate reason -> %r" % r)
+        last = ck[-1].split(b"\n", 1)[1].strip() if len(ck) > n_before else b""
+        check(len(ck) > n_before and last.isdigit(), "the checkpoint saved on SIGTERM arrives before JOB_DONE (step %s)" % last.decode())
+        check(not os.path.exists("/tmp/osn_job_2"), "and the job dir is cleaned up afterwards")
+
+        print("restored checkpoint is not sent back")
+        c.send("CHECKPOINT", b"4 1\n9\n"); time.sleep(0.2)
+        assign(c, 4, CK, "", 30)
+        got, end = [], time.time() + 0.8           # within the first second, before step 10 is saved
+        while time.time() < end:
+            t, p = c.recv()
+            if t == "CHECKPOINT" and p.startswith(b"4 "): got.append(p)
+        check(not got, "a job restored from a checkpoint does not echo it to the scheduler")
+        c.send("CANCEL_JOB", "4"); w6.job_done(c, 4)
 
         print("migrate kill")
         assign(c, 3, "tests/progs/ignore_term"); time.sleep(0.8)

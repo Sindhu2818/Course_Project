@@ -241,9 +241,9 @@ Shared live checklist: https://claude.ai/artifact/YTUXgqjBWGgbi6ojHjM3e1 (tick b
 - [x] Migrate kill: SIGTERM, then SIGKILL 2 s later
 
 **Sindhu**
-- [ ] Worker checks `stat()` mtime every 500 ms → CHECKPOINT msg
-- [ ] Scheduler keeps the latest checkpoint per job; sends it after choose, before the binary
-- [ ] `status` shows checkpoint number, size and age; client `migrate` command with error messages
+- [x] Worker checks `stat()` mtime every 500 ms → CHECKPOINT msg
+- [x] Scheduler keeps the latest checkpoint per job; sends it after choose, before the binary
+- [x] `status` shows checkpoint number, size and age; client `migrate` command with error messages
 
 **Done when:** `checkpoint_counter` migrates partway through and continues from its last checkpoint.
 
