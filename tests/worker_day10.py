@@ -42,6 +42,9 @@ def main():
         check(os.path.isdir(d), "job dir has a checkpoint/ directory")
         if os.geteuid() == 0:
             check(os.stat(d).st_uid != 0 and os.stat(d + "/state").st_uid != 0, "owned by nobody, not root")
+        # Stop job 1 now: left running, it outlives the worker we SIGKILL at the end
+        # and keeps writing /tmp/osn_job_1/checkpoint/state into the next test's job 1.
+        c.send("CANCEL_JOB", "1"); w6.job_done(c, 1)
 
         print("fresh start and env")
         assign(c, 2, CK)
