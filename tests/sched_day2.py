@@ -128,7 +128,7 @@ def run():
                           ("cores=0 ram=1 time=1 prio=1\nls", "0 cores"),
                           ("cores=1 ram=1 time=1\nls", "missing prio"),
                           ("cores=1 ram=1 time=1 prio=1 prio=2\nls", "duplicate option"),
-                          ("cores=1 ram=1 time=1 prio=1 group=3\nls", "option from a later section"),
+                          ("cores=1 ram=1 time=1 prio=1 every=30\nls", "option from a later section"),
                           ("cores=1 ram=1 time=1 prio=1\n/no/such/file", "unreadable path"),
                           ("cores=1 ram=1 time=1 prio=1\nnosuchcmd_in_path_xyz", "unknown PATH command"),
                           ("cores=1 ram=1 time=1 prio=1\n", "empty binary"),

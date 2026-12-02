@@ -20,6 +20,29 @@ static int parse_int(const char *s, int min, int max, int *out) {
     return 0;
 }
 
+/* §8: comma-separated list of positive job IDs or group specs 'g<id>' (e.g. "1,2,g3"). */
+static int valid_depends_arg(const char *s) {
+    if (!s || !*s) return 0;
+    const char *p = s;
+    for (;;) {
+        const char *comma = strchr(p, ',');
+        size_t len = comma ? (size_t)(comma - p) : strlen(p);
+        if (len == 0 || len >= 32) return 0;
+
+        char tok[32];
+        memcpy(tok, p, len);
+        tok[len] = '\0';
+
+        const char *num = (tok[0] == 'g') ? tok + 1 : tok;
+        int id = 0;
+        if (!isdigit((unsigned char)num[0]) || parse_int(num, 1, INT_MAX, &id) < 0) {
+            return 0;
+        }
+        if (!comma) return 1;
+        p = comma + 1;
+    }
+}
+
 static cmd_result_t send_cmd(client_t *c, uint16_t type, const char *payload) {
     if (client_send_msg(c, type, payload, (uint32_t)strlen(payload), CLIENT_IO_TIMEOUT_MS) < 0) {
         return CMD_DISCONN;
@@ -32,7 +55,7 @@ static cmd_result_t send_cmd(client_t *c, uint16_t type, const char *payload) {
 static void print_help(void) {
     puts("Commands:");
     puts("  nodes                        list workers and their resources");
-    puts("  submit <binary> -cores <n> -ram <MB> -time <sec> -prio <1-3> [-gpu <n>] [-preemptible]");
+    puts("  submit <binary> -cores <n> -ram <MB> -time <sec> -prio <1-3> [-gpu <n>] [-depends-on <ids>] [-group <id>] [-preemptible]");
     puts("  status <job_id>              state of a job");
     puts("  logs <job_id> [-f]           output so far (-f follows; Ctrl+C stops following)");
     puts("  cancel <job_id>              cancel a job");
@@ -44,9 +67,10 @@ static cmd_result_t do_submit(client_t *c, char *rest) {
     char *bin = strtok_r(rest, WS_DELIMS, &save);
     if (!bin) { print_help(); return CMD_LOCAL; }
 
-    int cores = -1, ram = -1, time_s = -1, prio = -1, gpu = 0;
-    int seen_cores = 0, seen_ram = 0, seen_time = 0, seen_prio = 0, seen_gpu = 0;
+    int cores = -1, ram = -1, time_s = -1, prio = -1, gpu = 0, group_id = 0;
+    int seen_cores = 0, seen_ram = 0, seen_time = 0, seen_prio = 0, seen_gpu = 0, seen_group = 0;
     int preemptible = 0;
+    const char *depends = NULL;
     char *flag;
     while ((flag = strtok_r(NULL, WS_DELIMS, &save))) {
         int *target, *seen, lo, hi = INT_MAX;
@@ -55,11 +79,22 @@ static cmd_result_t do_submit(client_t *c, char *rest) {
             preemptible = 1;
             continue;
         }
-        if (!strcmp(flag, "-cores"))      { target = &cores;  seen = &seen_cores; lo = 1; }
-        else if (!strcmp(flag, "-ram"))   { target = &ram;    seen = &seen_ram;   lo = 1; }
-        else if (!strcmp(flag, "-time"))  { target = &time_s; seen = &seen_time;  lo = 1; }
-        else if (!strcmp(flag, "-prio"))  { target = &prio;   seen = &seen_prio;  lo = 1; hi = 3; }
-        else if (!strcmp(flag, "-gpu"))   { target = &gpu;    seen = &seen_gpu;   lo = 0; }
+        if (!strcmp(flag, "-depends-on")) {         /* §8: comma-separated job/group IDs */
+            if (depends) { printf("[Client] Duplicate flag: %s\n", flag); return CMD_LOCAL; }
+            char *val = strtok_r(NULL, WS_DELIMS, &save);
+            if (!val || !valid_depends_arg(val)) {
+                printf("[Client] Bad value for %s.\n", flag);
+                return CMD_LOCAL;
+            }
+            depends = val;
+            continue;
+        }
+        if (!strcmp(flag, "-cores"))      { target = &cores;    seen = &seen_cores; lo = 1; }
+        else if (!strcmp(flag, "-ram"))   { target = &ram;      seen = &seen_ram;   lo = 1; }
+        else if (!strcmp(flag, "-time"))  { target = &time_s;   seen = &seen_time;  lo = 1; }
+        else if (!strcmp(flag, "-prio"))  { target = &prio;     seen = &seen_prio;  lo = 1; hi = 3; }
+        else if (!strcmp(flag, "-gpu"))   { target = &gpu;      seen = &seen_gpu;   lo = 0; }
+        else if (!strcmp(flag, "-group")) { target = &group_id; seen = &seen_group; lo = 1; }
         else {
             printf("[Client] Unknown or not yet supported flag: %s\n", flag);
             return CMD_LOCAL;
@@ -105,14 +140,30 @@ static cmd_result_t do_submit(client_t *c, char *rest) {
         }
     }
 
-    char payload[PATH_MAX + 128];
-    int n = snprintf(payload, sizeof payload, "cores=%d ram=%d time=%d prio=%d gpu=%d%s\n%s",
-                     cores, ram, time_s, prio, gpu, preemptible ? " preemptible=1" : "", path);
-    if (n < 0 || (size_t)n >= sizeof payload) {
+    size_t dep_len = depends ? strlen(depends) : 0;
+    size_t cap = PATH_MAX + 256 + dep_len;
+    char *payload = malloc(cap);
+    if (!payload) {
+        printf("[Client] Out of memory.\n");
+        return CMD_LOCAL;
+    }
+    char grp_opt[32] = "";
+    if (seen_group) snprintf(grp_opt, sizeof grp_opt, " group=%d", group_id);
+
+    int n = snprintf(payload, cap, "cores=%d ram=%d time=%d prio=%d gpu=%d%s%s%s%s\n%s",
+                     cores, ram, time_s, prio, gpu,
+                     grp_opt,
+                     depends ? " depends=" : "", depends ? depends : "",
+                     preemptible ? " preemptible=1" : "",
+                     path);
+    if (n < 0 || (size_t)n >= cap) {
+        free(payload);
         printf("[Client] Submit payload too long.\n");
         return CMD_LOCAL;
     }
-    return send_cmd(c, MSG_SUBMIT, payload);
+    cmd_result_t rc = send_cmd(c, MSG_SUBMIT, payload);
+    free(payload);
+    return rc;
 }
 
 static int need_job_id(char *rest, int *id, const char *cmd_name) {

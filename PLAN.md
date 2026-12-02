@@ -199,9 +199,9 @@ Shared live checklist: https://claude.ai/artifact/YTUXgqjBWGgbi6ojHjM3e1 (tick b
 - [x] "Already have it" message; cache-miss fallback sends the full file without costing an attempt
 
 **Sindhu**
-- [ ] `-depends-on` and `-group` in client and scheduler; WAITING state (§8)
-- [ ] Resolve `gN` at submit time; reject unknown job/group IDs
-- [ ] Promote to QUEUED when all deps are COMPLETED; cascading cancel
+- [x] `-depends-on` and `-group` in client and scheduler; WAITING state (§8)
+- [x] Resolve `gN` at submit time; reject unknown job/group IDs
+- [x] Promote to QUEUED when all deps are COMPLETED; cascading cancel
 
 **Done when:** the §8 dependency example and a §10 preemption scenario both work.
 

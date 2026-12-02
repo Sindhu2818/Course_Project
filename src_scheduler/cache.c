@@ -208,6 +208,7 @@ void sched_on_cache_miss(worker_t *w, int job_id, const char *hash) {
     job_set_state(j, JOB_FAILED);
     log_job_state_change(j, JOB_RUNNING, JOB_FAILED, j->reason);
     notify_job_failed(j);
+    deps_on_job_state(j);
     g_pass_wanted = 1;
 }
 

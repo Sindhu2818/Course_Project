@@ -232,6 +232,12 @@ void notify_job_failed(const job_t *j);
 extern int g_pass_wanted;                       /* set when something happened that may start jobs */
 int  sched_run(void);                           /* returns exit status */
 
+/* deps.c: §8 job dependencies (-depends-on), groups (-group), WAITING -> QUEUED, cascade cancel */
+int  deps_resolve(const char *spec, int **out_ids, int *out_n, char *err, size_t err_cap);
+void deps_format_wait_note(const job_t *j, char *buf, size_t cap);
+void deps_check_after_submit(job_t *j);
+void deps_on_job_state(const job_t *changed);
+
 /* pass.c: one scheduling pass, order -> match -> choose -> no-match (§4B) */
 void schedule_pass(void);
 

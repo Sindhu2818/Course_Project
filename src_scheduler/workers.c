@@ -143,6 +143,7 @@ void worker_rescue_jobs(worker_t *w) {
             job_set_state(j, JOB_FAILED_PERMANENT);
             log_job_state_change(j, JOB_LOST, JOB_FAILED_PERMANENT, j->reason);
             notify_owner(j, "Job %d FAILED_PERMANENT. Reason: %s.", j->id, j->reason);
+            deps_on_job_state(j);
         } else {
             job_set_state(j, JOB_QUEUED);
             log_job_state_change(j, JOB_LOST, JOB_QUEUED, "re-queued");

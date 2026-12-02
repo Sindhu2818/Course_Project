@@ -236,6 +236,7 @@ static int start_job(job_t *j, worker_t *w, const worker_t *runner_up, const cha
     job_set_state(j, JOB_FAILED);
     log_job_state_change(j, prev, JOB_FAILED, j->reason);
     notify_job_failed(j);
+    deps_on_job_state(j);
     return 0;
 }
 

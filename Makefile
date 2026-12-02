@@ -5,7 +5,7 @@ COMMON  = common/net.o common/log.o common/discovery.o common/sha256.o
 CLIENT  = src_client/main.o src_client/conn.o src_client/commands.o src_client/display.o
 SCHED   = src_scheduler/main.o src_scheduler/loop.o src_scheduler/jobs.o src_scheduler/workers.o \
           src_scheduler/cache.o src_scheduler/conn.o src_scheduler/handlers.o src_scheduler/pass.o \
-          src_scheduler/logbuf.o src_scheduler/preempt.o
+          src_scheduler/logbuf.o src_scheduler/preempt.o src_scheduler/deps.o
 WORKER_OBJS = src_worker/main.o src_worker/sysinfo.o src_worker/admin.o src_worker/cache.o \
               src_worker/exec.o src_worker/monitor.o src_worker/telemetry.o src_worker/ckpt.o
 PROGS   = tests/progs/hello tests/progs/infinite_loop tests/progs/sleeper tests/progs/mem_leak \
@@ -55,11 +55,15 @@ cancel_test: tests/cancel_test.o $(COMMON) | all
 m2_check: tests/m2_check.o $(COMMON) | all
 	$(CC) $(CFLAGS) -o $@ tests/m2_check.o $(COMMON)
 
+# Job dependencies & groups (§8) test in C: make deps_test && ./deps_test
+deps_test: tests/deps_test.o $(COMMON) | all
+	$(CC) $(CFLAGS) -o $@ tests/deps_test.o $(COMMON)
+
 %.o: %.c $(HDRS)
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 clean:
-	rm -f */*.o scheduler client fake_scheduler worker exec_test m1_check logs_test cancel_test m2_check $(PROGS)
+	rm -f */*.o scheduler client fake_scheduler worker exec_test m1_check logs_test cancel_test m2_check deps_test $(PROGS)
 	rm -rf tests/progs/*.dSYM *.dSYM   # macOS: -g on a one-step compile+link
 
 .PHONY: all progs clean

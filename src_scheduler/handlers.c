@@ -216,6 +216,13 @@ static void on_status(conn_t *c, char *payload) {
         int eff = job_effective_prio(j, now_ms());
         if (eff != j->prio) sb_printf(&b, " (effective %d)", eff);
     }
+    if (j->group_id > 0)
+        sb_printf(&b, "\n[Job %d] Group: %d", j->id, j->group_id);
+    if (j->ndeps > 0) {
+        sb_printf(&b, "\n[Job %d] Depends on: ", j->id);
+        for (int i = 0; i < j->ndeps; i++)
+            sb_printf(&b, "%s%d", i ? ", " : "", j->deps[i]);
+    }
     if (j->attempts > 0)
         sb_printf(&b, "\n[Job %d] Attempts: %d / %d", j->id, j->attempts + 1, MAX_ATTEMPTS);
     if (j->state == JOB_COMPLETED) {
@@ -239,24 +246,33 @@ static void on_submit(conn_t *c, char *payload) {
     *nl = '\0';
     const char *bin = nl + 1;
 
-    int cores = 0, ram = 0, time_s = 0, prio = 0, gpu = 0;
-    int seen_c = 0, seen_r = 0, seen_t = 0, seen_p = 0, seen_g = 0, seen_pre = 0, preemptible = 0;
+    int cores = 0, ram = 0, time_s = 0, prio = 0, gpu = 0, group_id = 0;
+    int seen_c = 0, seen_r = 0, seen_t = 0, seen_p = 0, seen_g = 0;
+    int seen_pre = 0, preemptible = 0, seen_grp = 0, seen_dep = 0;
+    const char *dep_spec = NULL;
     char *save = NULL;
     for (char *tok = strtok_r(payload, " \t\r", &save); tok; tok = strtok_r(NULL, " \t\r", &save)) {
         char *eq = strchr(tok, '=');
         if (!eq) { conn_sendf(c, MSG_SUBMIT_REJECT, "Malformed option '%s'", tok); return; }
         *eq = '\0';
         const char *k = tok, *v = eq + 1;
+        if (!strcmp(k, "depends")) {
+            if (seen_dep) { conn_sendf(c, MSG_SUBMIT_REJECT, "Option 'depends' given twice"); return; }
+            dep_spec = v;
+            seen_dep = 1;
+            continue;
+        }
         int *dst, *seen;
         long lo = 1, hi = INT_MAX;
-        if (!strcmp(k, "cores"))      { dst = &cores;  seen = &seen_c; }
-        else if (!strcmp(k, "ram"))   { dst = &ram;    seen = &seen_r; }
-        else if (!strcmp(k, "time"))  { dst = &time_s; seen = &seen_t; }
-        else if (!strcmp(k, "prio"))  { dst = &prio;   seen = &seen_p; hi = 3; }
-        else if (!strcmp(k, "gpu"))   { dst = &gpu;    seen = &seen_g; lo = 0; }
+        if (!strcmp(k, "cores"))      { dst = &cores;    seen = &seen_c; }
+        else if (!strcmp(k, "ram"))   { dst = &ram;      seen = &seen_r; }
+        else if (!strcmp(k, "time"))  { dst = &time_s;   seen = &seen_t; }
+        else if (!strcmp(k, "prio"))  { dst = &prio;     seen = &seen_p; hi = 3; }
+        else if (!strcmp(k, "gpu"))   { dst = &gpu;      seen = &seen_g; lo = 0; }
+        else if (!strcmp(k, "group")) { dst = &group_id; seen = &seen_grp; }
         else if (!strcmp(k, "preemptible")) { dst = &preemptible; seen = &seen_pre; lo = 0; hi = 1; }
         else {
-            /* -depends-on, -group and -every arrive with §8 and §12 */
+            /* -every arrives with §12 */
             conn_sendf(c, MSG_SUBMIT_REJECT, "Option '%s' is not supported yet", k);
             return;
         }
@@ -304,28 +320,57 @@ static void on_submit(conn_t *c, char *payload) {
         return;
     }
 
+    /* §8: resolve -depends-on (including gN group snapshots) at submit time;
+     * reject any unknown job ID or nonexistent group ID before touching the queue. */
+    int *deps = NULL, ndeps = 0;
+    if (seen_dep) {
+        char dep_err[128] = "";
+        if (deps_resolve(dep_spec, &deps, &ndeps, dep_err, sizeof dep_err) < 0) {
+            log_line(TAG, "Submit by %s rejected: %s", c->user, dep_err);
+            conn_sendf(c, MSG_SUBMIT_REJECT, "%s", dep_err);
+            return;
+        }
+    }
+
     /* §4A: bounded queue. Reject right away; never block, never drop silently. */
     if (jobs_queued_count() >= MAX_QUEUED_JOBS) {
+        free(deps);
         log_line(TAG, "Submit by %s rejected: QUEUE_FULL (%d jobs queued)", c->user, jobs_queued_count());
         conn_send(c, MSG_SUBMIT_REJECT, "QUEUE_FULL", 10);
         return;
     }
 
     job_t *j = job_create(c->user, c->id);
-    if (!j) { conn_sendf(c, MSG_SUBMIT_REJECT, "Scheduler out of memory"); return; }
+    if (!j) { free(deps); conn_sendf(c, MSG_SUBMIT_REJECT, "Scheduler out of memory"); return; }
     j->cores = cores;
     j->ram_mb = ram;
     j->gpu = gpu;
     j->time_limit_s = time_s;
     j->prio = prio;
+    j->group_id = group_id;
+    j->deps = deps;
+    j->ndeps = ndeps;
     j->preemptible = preemptible;
     j->is_path_cmd = is_path_cmd;
     snprintf(j->binary, sizeof j->binary, "%s", bin);
 
-    conn_sendf(c, MSG_SUBMIT_OK, "%d", j->id);
-    log_line(TAG, "Job %d SUBMITTED by %s (%s, %d cores, %dMB RAM, %d GPU, %ds, prio %d) -> QUEUED",
-             j->id, j->owner, j->binary, cores, ram, gpu, time_s, prio);
-    g_pass_wanted = 1;                      /* §4A: a job was submitted */
+    char grp_info[32] = "";
+    if (group_id > 0) snprintf(grp_info, sizeof grp_info, ", group %d", group_id);
+
+    if (ndeps > 0) {
+        job_set_state(j, JOB_WAITING);
+        char note[220];
+        deps_format_wait_note(j, note, sizeof note);
+        conn_sendf(c, MSG_SUBMIT_OK, "%d %s", j->id, note);
+        log_line(TAG, "Job %d SUBMITTED by %s (%s, %d cores, %dMB RAM, %d GPU, %ds, prio %d%s) -> WAITING (%s)",
+                 j->id, j->owner, j->binary, cores, ram, gpu, time_s, prio, grp_info, note);
+        deps_check_after_submit(j);
+    } else {
+        conn_sendf(c, MSG_SUBMIT_OK, "%d", j->id);
+        log_line(TAG, "Job %d SUBMITTED by %s (%s, %d cores, %dMB RAM, %d GPU, %ds, prio %d%s) -> QUEUED",
+                 j->id, j->owner, j->binary, cores, ram, gpu, time_s, prio, grp_info);
+        g_pass_wanted = 1;                  /* §4A: a job was submitted */
+    }
 }
 
 /* ------------------------------------------------------------- worker messages */
@@ -467,6 +512,7 @@ static void on_job_done(conn_t *c, char *payload) {
         snprintf(detail, sizeof detail, "Worker %d, exit %d", c->worker_id, j->exit_code);
         log_job_state_change(j, prev, JOB_COMPLETED, detail);
         notify_job_completed(j);
+        deps_on_job_state(j);
     } else {
         if (reason_str[0]) {
             snprintf(j->reason, sizeof j->reason, "%s", reason_str);
@@ -484,6 +530,7 @@ static void on_job_done(conn_t *c, char *payload) {
         snprintf(detail, sizeof detail, "Worker %d, Reason: %s", c->worker_id, j->reason);
         log_job_state_change(j, prev, JOB_FAILED, detail);
         notify_job_failed(j);
+        deps_on_job_state(j);
     }
 
     g_pass_wanted = 1;                      /* §4A: a job finished */
@@ -604,6 +651,7 @@ static void on_cancel(conn_t *c, char *payload) {
     conn_sendf(c, MSG_CANCEL_RESP, "[Client] Job %d cancelled.", j->id);
     notify_owner(j, "Job %d %s -> CANCELLED (requested by %s).",
                  j->id, job_state_name(prev), c->user);
+    deps_on_job_state(j);
 }
 
 /* ------------------------------------------------------------------ dispatch */
