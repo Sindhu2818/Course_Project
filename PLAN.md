@@ -258,7 +258,7 @@ Shared live checklist: https://claude.ai/artifact/YTUXgqjBWGgbi6ojHjM3e1 (tick b
 **Sign-offs**
 - [ ] Hitesh: §2A, 4A–D, 10, 11
 - [ ] Pavan: §2B, 5A/B/D/E, 9, 13, plus every macOS path
-- [ ] Sindhu: §2C, 3, 5C, 6, 7, 8, 12, 14
+- [x] Sindhu: §2C, 3, 5C, 6, 7, 8, 12, 14
 
 **Done when:** every row of the marks table demonstrated at least once today.
 
@@ -266,7 +266,7 @@ Shared live checklist: https://claude.ai/artifact/YTUXgqjBWGgbi6ojHjM3e1 (tick b
 
 **Team**
 - [ ] Blocker fixes only; code freeze at least 6 hours before the deadline
-- [ ] Fresh-clone build on Linux and macOS
+- [ ] Fresh-clone build on Linux and macOS (Linux/WSL fresh-clone build + m4_check passed; macOS still to do)
 - [ ] Tag `v1.0` and submit
 - [ ] Rehearse the demo script once
 
