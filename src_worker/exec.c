@@ -28,6 +28,9 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <sys/prctl.h>
+#endif
 
 static int   g_is_root = -1;            /* -1 until exec_init() */
 static uid_t g_nobody_uid;
@@ -103,6 +106,8 @@ static void child_setrlimit(int res, rlim_t soft, rlim_t hard, const char *name)
 }
 
 static void run_child(const worker_job_spec_t *spec) __attribute__((noreturn));
+static pid_t g_worker_pid;            /* set before fork(), read by the child */
+
 static void run_child(const worker_job_spec_t *spec) {
     /* §5B first, so every later error lands in output.log, not the worker terminal. */
     char log_path[PATH_MAX];
@@ -142,6 +147,17 @@ static void run_child(const worker_job_spec_t *spec) {
             child_fail("[worker] privilege drop did not stick");
     }
 
+#ifdef __linux__
+    /* A worker that is killed outright (kill -9, OOM) can't stop its jobs, and an
+     * orphan would keep writing into /tmp/osn_job_<id> while the scheduler reruns
+     * the job elsewhere, maybe on another worker on this machine (§4C, §14). So
+     * the job dies with the worker. Set after setuid, which clears it; the
+     * getppid() check covers a worker that died before prctl() ran. */
+    if (prctl(PR_SET_PDEATHSIG, SIGKILL) < 0)
+        child_fail("[worker] prctl(PR_SET_PDEATHSIG): %s", strerror(errno));
+    if (getppid() != g_worker_pid) _exit(EXEC_SETUP_FAILED);
+#endif
+
     /* Steps 3-5: limits. */
     /* Hard CPU limit one second above soft: the kernel sends SIGXCPU first, so
      * monitor.c can tell a CPU-limit kill apart and report it as a timeout. */
@@ -174,6 +190,7 @@ pid_t exec_start_job(const worker_job_spec_t *spec) {
     }
     fflush(stdout);
     fflush(stderr);
+    g_worker_pid = getpid();
     pid_t pid = fork();
     if (pid < 0) return -1;
     if (pid == 0) run_child(spec);

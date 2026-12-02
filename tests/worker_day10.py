@@ -91,6 +91,18 @@ def main():
         r, p = w6.job_done(c, 3)
         dt = time.time() - t0
         check("sig=9" in p and 1.7 <= dt <= 3.2, "SIGTERM is ignored, SIGKILL follows after 2 s (%.1f s, %s)" % (dt, p.split()[3]))
+
+        if sys.platform.startswith("linux"):
+            print("job dies with the worker")
+            assign(c, 5, CK); output(c, 5, "scratch")
+            def job5_pid():
+                for pid in filter(str.isdigit, os.listdir("/proc")):
+                    try:
+                        if os.readlink("/proc/%s/cwd" % pid).startswith("/tmp/osn_job_5"): return int(pid)
+                    except OSError: pass
+            check(job5_pid() is not None, "job 5 is running")
+            w.kill(); w.wait(); time.sleep(0.3)
+            check(job5_pid() is None, "kill -9 of the worker takes its running job with it, no orphan")
     except Exception as ex:
         check(False, "crashed: %r" % ex)
     finally:

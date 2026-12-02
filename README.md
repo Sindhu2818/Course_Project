@@ -159,7 +159,7 @@ Example:
 - **The scheduler owns all state.** Jobs and workers live in in-memory tables (`jobs.c`, `workers.c`). Workers are stateless apart from their executable cache: they run what they are told and report back.
 - **The scheduling pass** (`pass.c`) follows "Order of Scheduling Decisions" (p.18) step by step: QUEUED jobs only, aging, ordering; then per job the preemption hold (§10), the fair-share quota (§11), the resource match with the DRAINING and migrate exclusions (§9, §14), the tiebreak idle > cached > CPU% > job count (§4D, §13), and no-match handling (preemption, then FIFO stop / PRIORITY skip). After a worker is chosen the checkpoint goes out first, then the binary or the "already cached" header.
 - **Job lifecycle:** `QUEUED → RUNNING → COMPLETED | FAILED | CANCELLED`. A dead worker moves its jobs `RUNNING → LOST → QUEUED` (one attempt each, `FAILED_PERMANENT` after 3). Preemption and migration go `RUNNING → QUEUED` and cost no attempt.
-- **Isolation on the worker:** each job runs in `/tmp/osn_job_<id>` in its own process group, as `nobody` under sudo, with `RLIMIT_CPU`, `RLIMIT_AS`, `RLIMIT_NPROC` and a wall-clock deadline. Output goes to `output.log`, which the worker tails every 500 ms.
+- **Isolation on the worker:** each job runs in `/tmp/osn_job_<id>` in its own process group, as `nobody` under sudo, with `RLIMIT_CPU`, `RLIMIT_AS`, `RLIMIT_NPROC` and a wall-clock deadline. On Linux a job also dies with its worker (`PR_SET_PDEATHSIG`), so a `kill -9`'d worker leaves no orphan writing into a job dir the job is rerun from. Output goes to `output.log`, which the worker tails every 500 ms.
 
 ## How to Run Each Feature
 
