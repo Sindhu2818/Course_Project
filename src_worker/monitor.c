@@ -6,8 +6,8 @@
  *    job's process group when it passes and records "Wall-clock timeout
  *    exceeded" as the reason, so the report never shows a bare signal number.
  *  - Every MONITOR_TAIL_MS, new bytes in output.log go to the scheduler as
- *    JOB_OUTPUT. When a job ends, the rest of the file is sent, then JOB_DONE,
- *    then /tmp/osn_job_<id> is removed.
+ *    JOB_OUTPUT. When a job ends, the rest of the file is sent, /tmp/osn_job_<id>
+ *    is removed, then JOB_DONE goes out.
  *  - On the same 500 ms tick each job's RSS, CPU time and page faults are
  *    sampled (telemetry.c) for the heartbeat, and the peak RSS is kept for the
  *    final report (§5D).
@@ -313,15 +313,21 @@ static void finish_job(int fd, mjob_t *j, int status, const struct rusage *ru, c
     if (fd >= 0) {
         send_new_output(fd, j, tag);
         check_checkpoint(fd, j, tag);   /* §14: e.g. the one saved on SIGTERM during a migrate */
+    }
+
+    /* Clean up before JOB_DONE: once the scheduler hears the job is gone it may
+     * start it again at once (migrate, preemption), possibly on another worker
+     * on this machine that uses the same /tmp/osn_job_<id>. */
+    if (nftw(j->job_dir, rm_entry, 16, FTW_DEPTH | FTW_PHYS) < 0 && errno != ENOENT)
+        log_line(tag, "WARNING: Job %d: could not remove %s: %s", j->id, j->job_dir, strerror(errno));
+
+    if (fd >= 0) {
         if (send_msgf(fd, MSG_JOB_DONE,
                       "id=%d state=%s exit=%d sig=%d peak_rss_kb=%ld cpu_ms=%ld faults=%ld\n%s",
                       j->id, ok ? "COMPLETED" : "FAILED", exit_code, sig,
                       peak_kb, cpu_ms, faults, j->reason) < 0)
             log_line(tag, "WARNING: Job %d: failed to send JOB_DONE.", j->id);
     }
-
-    if (nftw(j->job_dir, rm_entry, 16, FTW_DEPTH | FTW_PHYS) < 0 && errno != ENOENT)
-        log_line(tag, "WARNING: Job %d: could not remove %s: %s", j->id, j->job_dir, strerror(errno));
 
     j->used = 0;
     g_count--;

@@ -263,8 +263,33 @@ int worker_parse_assign_job(const msg_t *m, worker_job_spec_t *out) {
     return 0;
 }
 
+/* Remove dir and everything under it (job dirs are only a couple of levels deep). */
+static void remove_tree(const char *dir) {
+    DIR *d = opendir(dir);
+    if (!d) { unlink(dir); return; }
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        char p[PATH_MAX];
+        if (snprintf(p, sizeof p, "%s/%s", dir, e->d_name) >= (int)sizeof p) continue;
+        struct stat st;
+        if (lstat(p, &st) == 0 && S_ISDIR(st.st_mode)) remove_tree(p);
+        else unlink(p);
+    }
+    closedir(d);
+    rmdir(dir);
+}
+
 int worker_stage_job_binary(worker_job_spec_t *spec) {
     if (!spec || spec->id < 1 || !spec->job_dir[0]) return -1;
+
+    /* A dir left by an earlier run (a killed worker, a restarted scheduler reusing
+     * job ids) could hand this job someone else's checkpoint/state: start clean (§14). */
+    struct stat old;
+    if (lstat(spec->job_dir, &old) == 0) {
+        log_line(WORKER_TAG, "Job %d: removing leftover %s from an earlier run.", spec->id, spec->job_dir);
+        remove_tree(spec->job_dir);
+    }
 
     if (mkdir(spec->job_dir, 0755) < 0 && errno != EEXIST) {
         log_line(WORKER_TAG, "Job %d: failed to create %s: %s",
