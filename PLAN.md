@@ -256,7 +256,7 @@ Shared live checklist: https://claude.ai/artifact/YTUXgqjBWGgbi6ojHjM3e1 (tick b
 - [x] Finish the README: design, protocol, how to run each feature
 
 **Sign-offs**
-- [ ] Hitesh: §2A, 4A–D, 10, 11
+- [x] Hitesh: §2A, 4A–D, 10, 11 (Linux, 3 Dec: full suite in a fresh clone; sudo run still to do)
 - [ ] Pavan: §2B, 5A/B/D/E, 9, 13, plus every macOS path
 - [x] Sindhu: §2C, 3, 5C, 6, 7, 8, 12, 14
 
@@ -268,6 +268,6 @@ Shared live checklist: https://claude.ai/artifact/YTUXgqjBWGgbi6ojHjM3e1 (tick b
 - [ ] Blocker fixes only; code freeze at least 6 hours before the deadline
 - [ ] Fresh-clone build on Linux and macOS (Linux/WSL fresh-clone build + m4_check passed; macOS still to do)
 - [ ] Tag `v1.0` and submit
-- [ ] Rehearse the demo script once
+- [ ] Rehearse the demo script once (script: `DEMO.md`)
 
 **Done when:** submitted and confirmation received.

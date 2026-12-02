@@ -3,7 +3,7 @@
 Things that came up while reviewing Day 1 and building Day 2 that aren't
 checkboxes in PLAN.md. Tick them here (or delete the line) when done.
 
-_Last updated: 2 Dec 2026 (Hitesh)_
+_Last updated: 3 Dec 2026 (Hitesh)_
 
 ## Everyone
 
@@ -20,6 +20,14 @@ _Last updated: 2 Dec 2026 (Hitesh)_
 - [ ] **Everyone: `python3 tests/m4_check.py`** is the Day 10 "done when" (real scheduler, two workers, client: migrate and dead worker). Run it under sudo too.
 - [ ] **ASan note:** a sanitizer-built worker can't start jobs, because the child sets `RLIMIT_AS` before `exec` and ASan/LSan then can't map memory. To check the worker, comment out the `RLIMIT_AS` line in a scratch copy only. Scheduler and worker were clean under ASan+UBSan (Day 8/10, worker Day 6/8/10, m4); no fd growth after 27 jobs, 3 sessions and 3 migrations.
 - [ ] **Still open for Day 11 sign-off:** nothing has been run on macOS or under sudo since Day 10. (§8 and §12 landed in `cb914bd` and `6e401c4`.)
+
+## Day 12 hand-off (3 Dec)
+
+- [ ] **Pavan: apply and commit `handoff/pavan-day10.patch`, then `handoff/pavan-day12.patch`.** Day 12 is a blocker fix: a worker killed with `kill -9` left its jobs running, and on one machine the orphan kept writing `/tmp/osn_job_<id>/checkpoint/state` into the rerun of the same job id, so `m4_check` sometimes resumed from the wrong step (seen after `worker_day10.py`, which now cancels its job 1). On Linux the job child now sets `PR_SET_PDEATHSIG` after `setuid`; `worker_day10.py` checks it. macOS has no equivalent: there an orphan still survives, so kill jobs by hand after killing a worker there.
+- [ ] **Pavan: Day 11 sign-off needs the Mac.** Linux side passes (`exec_test`, `worker_day6/7/8/10`, `m4_check`). Still open: `make clean && make all exec_test && sudo ./exec_test` on macOS, and one `DEMO.md` run with your Mac as worker 2.
+- [ ] **Everyone: run the suite once under sudo** (`sudo ./m1_check`, `sudo python3 tests/m4_check.py`, ...). Nothing has been run as root since Day 10.
+- [ ] **Tag `v1.0` only after both Pavan patches are on `main`** and the `handoff/` folder is deleted: `git tag -a v1.0 -m "Final submission" && git push origin v1.0`.
+- [ ] **Rehearse `DEMO.md` once** on the hotspot with all three laptops.
 
 ## Pavan
 

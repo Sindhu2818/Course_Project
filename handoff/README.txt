@@ -27,4 +27,19 @@ your own name.
      by a killed worker so a new job never resumes from someone else's
      checkpoint/state.
 
-When both patches are committed, delete this handoff/ folder in a final commit.
+Sindhu's patch landed as 071ed6e (3 Dec).
+
+3. Pavan: pavan-day12.patch (made 3 Dec against Hitesh's tip, applies after pavan-day10.patch)
+   git pull --rebase && git apply handoff/pavan-day12.patch
+   make && python3 tests/worker_day10.py && python3 tests/m4_check.py
+   Suggested commit message:
+     Kill a job when its worker dies so no orphan writes into a rerun's job dir
+
+     A worker killed with kill -9 left its jobs running. On one machine the
+     orphan kept writing /tmp/osn_job_<id>/checkpoint/state while the scheduler
+     reran the same job id there, so a migrated job could resume from the
+     orphan's step. On Linux the job child sets PR_SET_PDEATHSIG to SIGKILL
+     after setuid (which clears it) and exits if the worker is already gone;
+     worker_day10.py checks that a SIGKILLed worker leaves no orphan.
+
+When all three patches are committed, delete this handoff/ folder in a final commit.
