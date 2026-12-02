@@ -228,12 +228,12 @@ Shared live checklist: https://claude.ai/artifact/YTUXgqjBWGgbi6ojHjM3e1 (tick b
 ## Day 10 · Mon 30 Nov · M4: M3 regression, then checkpoints and migration
 
 **Team**
-- [ ] Morning: M3 regression on the hotspot with sudo
+- [ ] Morning: M3 regression on the hotspot with sudo (passed on localhost without sudo, 2 Dec; hotspot + sudo still to do)
 
 **Hitesh**
-- [ ] `migrate <id>`: validate it exists and is RUNNING; QUEUED with no attempt cost (§14)
-- [ ] Exclude the source worker when another qualifies
-- [ ] Resume from checkpoint after preemption or a DEAD worker
+- [x] `migrate <id>`: validate it exists and is RUNNING; QUEUED with no attempt cost (§14)
+- [x] Exclude the source worker when another qualifies
+- [x] Resume from checkpoint after preemption or a DEAD worker
 
 **Pavan**
 - [x] Create `OSN_CHECKPOINT_DIR` in the job dir; chown it to nobody
@@ -251,9 +251,9 @@ Shared live checklist: https://claude.ai/artifact/YTUXgqjBWGgbi6ojHjM3e1 (tick b
 
 **Team**
 - [ ] Walk through all 400 marks section by section on Linux and macOS under sudo
-- [ ] Run ASan/valgrind on scheduler and worker; check for fd leaks
-- [ ] Check `git log`: everyone has commits and no message is vague
-- [ ] Finish the README: design, protocol, how to run each feature
+- [x] Run ASan/valgrind on scheduler and worker; check for fd leaks
+- [x] Check `git log`: everyone has commits and no message is vague
+- [x] Finish the README: design, protocol, how to run each feature
 
 **Sign-offs**
 - [ ] Hitesh: §2A, 4A–D, 10, 11

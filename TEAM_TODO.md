@@ -3,7 +3,7 @@
 Things that came up while reviewing Day 1 and building Day 2 that aren't
 checkboxes in PLAN.md. Tick them here (or delete the line) when done.
 
-_Last updated: 23 Nov 2026 (Sindhu)_
+_Last updated: 2 Dec 2026 (Hitesh)_
 
 ## Everyone
 
@@ -12,6 +12,14 @@ _Last updated: 23 Nov 2026 (Sindhu)_
 - [ ] **Commit messages:** imperative and descriptive, e.g. "Add heartbeat timeout to worker table". The spec says badly written commits are penalised. `1c33486 small changes` is already pushed, so don't rewrite history; just avoid it from now on.
 - [ ] **Run `python3 tests/sched_day2.py` before pushing** anything that touches the scheduler or `protocol.h`. It starts its own scheduler and checks login, nodes, status, submit and QUEUE_FULL. If you add a message type to `msg_type_t`, update the `NAMES` list at the top of the script to match.
 - [ ] **`git pull --rebase` before starting work.** Three of us edited the `SCHED`/`WORKER_OBJS` lines of the Makefile on the same day and it conflicted.
+
+## Day 10/11 hand-off (2 Dec)
+
+- [ ] **Sindhu: apply and commit `handoff/sindhu-day10.patch`** (your Day 10 boxes): worker checkpoint watcher (`stat()` every 500 ms → `MSG_CHECKPOINT`, one last look before `JOB_DONE`), `src_scheduler/ckpt.c` (latest checkpoint per job, sent before `ASSIGN_JOB`), the `Checkpoint: #N, size, age` line in `status`, and the client `migrate` command. Read it first, then `git apply handoff/sindhu-day10.patch`, `make && python3 tests/sched_day10.py && python3 tests/worker_day10.py`, and commit under your own name. Until it lands, the checkpoint checks in `sched_day10.py` and `m4_check.py` fail; the migrate-only ones pass.
+- [ ] **Pavan: apply and commit `handoff/pavan-day10.patch` after Sindhu's.** It fixes a race when two workers share a machine: the old worker removed `/tmp/osn_job_<id>` *after* `JOB_DONE`, so a job migrated or preempted onto the second worker could lose its directory; it now cleans up before `JOB_DONE`, and staging clears a dir left by a killed worker (which could otherwise give a new job an old `checkpoint/state`).
+- [ ] **Everyone: `python3 tests/m4_check.py`** is the Day 10 "done when" (real scheduler, two workers, client: migrate and dead worker). Run it under sudo too.
+- [ ] **ASan note:** a sanitizer-built worker can't start jobs, because the child sets `RLIMIT_AS` before `exec` and ASan/LSan then can't map memory. To check the worker, comment out the `RLIMIT_AS` line in a scratch copy only. Scheduler and worker were clean under ASan+UBSan (Day 8/10, worker Day 6/8/10, m4); no fd growth after 27 jobs, 3 sessions and 3 migrations.
+- [ ] **Still open for Day 11 sign-off:** nothing has been run on macOS or under sudo since Day 10. (§8 and §12 landed in `cb914bd` and `6e401c4`.)
 
 ## Pavan
 
@@ -46,4 +54,4 @@ _Last updated: 23 Nov 2026 (Sindhu)_
 - [x] §4C: heartbeat timeouts (ALIVE → SUSPECTED → DEAD) and SUSPECTED → ALIVE on a heartbeat (`on_heartbeat()`).
 - [x] Day 8: submit accepts `preemptible=0|1` and the client has a `-preemptible` flag (needed to make a job a preemption victim). Sindhu: keep it when adding `-depends-on` and `-group` to `do_submit()`.
 - [x] `python3 tests/sched_day8.py` covers drain, reconnect and preemption.
-- [ ] **Checkpoint contract (Pavan's worker side, Day 10):** each job has `<job_dir>/checkpoint/`, exported as `$OSN_CHECKPOINT_DIR`; the checkpoint is the single file `state` in it (what `checkpoint_counter` writes). Sindhu's mtime watcher should send that file as `MSG_CHECKPOINT "<job_id> <seq>\n<bytes>"`. To restore, the scheduler sends the same message to the new worker *before* `MSG_ASSIGN_JOB`; the worker writes it to `checkpoint/state` before exec. After a migrate the old job dir keeps its last `state` (the job saves one on SIGTERM).
+- [x] **Checkpoint contract (Pavan's worker side, Day 10):** each job has `<job_dir>/checkpoint/`, exported as `$OSN_CHECKPOINT_DIR`; the checkpoint is the single file `state` in it (what `checkpoint_counter` writes). Sindhu's mtime watcher should send that file as `MSG_CHECKPOINT "<job_id> <seq>\n<bytes>"`. To restore, the scheduler sends the same message to the new worker *before* `MSG_ASSIGN_JOB`; the worker writes it to `checkpoint/state` before exec. After a migrate the old job dir keeps its last `state` (the job saves one on SIGTERM).

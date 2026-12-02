@@ -28,12 +28,13 @@ A fault-tolerant distributed compute cluster written in C over plain TCP and UDP
 │   ├── handlers.c           # Login, worker registration, nodes, status, submit, JOB_DONE, events
 │   ├── jobs.c               # Job table, effective priority aging, state/decision logging (§4B, §7)
 │   ├── workers.c            # Worker table, resource accounting, worker state logging (§2B, §7)
-│   ├── pass.c               # Scheduling pass: order, match, choose, no-match (§4B, §4D, §11)
+│   ├── pass.c               # Scheduling pass: order, hold, quota, match, choose, no-match (§4B, §4D, §11)
 │   ├── deps.c               # Job dependencies (-depends-on), groups (-group), cascading cancel (§8)
 │   ├── cron.c               # Recurring (cron) job templates, 1 s timer injection, crons/cancel-cron (§12)
-│   ├── preempt.c            # Priority-1 job preemption and victim resource holds (§10)
+│   ├── preempt.c            # Priority-1 preemption: victim choice, holds, re-queue (§10)
 │   ├── logbuf.c             # 64 KB per-job output ring buffer and live `logs -f` streaming (§6)
-│   └── cache.c              # Binary loader, PATH command resolution, MSG_ASSIGN_JOB packer (§1, §13)
+│   ├── cache.c              # Binary loader, SHA-256 hashing, PATH commands, MSG_ASSIGN_JOB packer (§1, §13)
+│   └── ckpt.c               # Latest checkpoint per job; sent to the next worker before the binary (§14)
 ├── src_worker/
 │   ├── worker.h             # Worker configuration, stdin admin reader, job staging types
 │   ├── main.c               # Argument parsing, capacity clamping, discovery + fallback (§2B, §2C)
@@ -42,12 +43,13 @@ A fault-tolerant distributed compute cluster written in C over plain TCP and UDP
 │   ├── admin.c              # Non-blocking stdin reader for local 'drain' command (§9)
 │   ├── cache.c              # MSG_ASSIGN_JOB parser, /tmp/osn_job_<id> staging, content-addressed cache/ (§1, §5A, §13)
 │   ├── exec.c               # fork + execvp job runner with privilege drop and rlimits (§5A, §5B)
-│   └── monitor.c            # SIGCHLD self-pipe, wall-clock deadlines, output tailing, JOB_DONE
+│   ├── ckpt.c               # Per-job checkpoint/ dir ($OSN_CHECKPOINT_DIR), restore before exec (§14)
+│   └── monitor.c            # SIGCHLD self-pipe, deadlines, output tailing, checkpoint watcher, migrate kill, JOB_DONE
 ├── src_client/
 │   ├── client.h             # Client state and incremental frame reader
 │   ├── main.c               # poll() loop over stdin + scheduler socket, Ctrl+C handling (§3)
 │   ├── conn.c               # Discovery + fallback connect, login prompt, automatic reconnect (§3)
-│   ├── commands.c           # Command parser (nodes, submit, status, logs, cancel, help, exit)
+│   ├── commands.c           # Command parser (nodes, submit, status, logs, cancel, migrate, help, exit)
 │   └── display.c            # Prompt rendering, asynchronous [Event] printing, log streaming
 └── tests/
     ├── m1_check.c           # End-to-end Milestone 1 verification program in C
@@ -57,12 +59,17 @@ A fault-tolerant distributed compute cluster written in C over plain TCP and UDP
     ├── deps_test.c          # Job dependencies, groups & cascading cancel test in C (§8)
     ├── cron_test.c          # Recurring (cron) templates, timer injection & cancel-cron test in C (§12)
     ├── exec_test.c          # Unit test for worker job isolation, rlimits, and output capture
+    ├── m4_check.py          # End-to-end §14: real scheduler, two workers, client; migrate and dead worker
     ├── sched_day2.py        # Protocol-level test suite for scheduler handlers, events, and queue cap
     ├── sched_day3.py        # Scheduling pass: FIFO/PRIORITY order, aging, choose, full-queue latency
+    ├── sched_day5.py, sched_day6.py   # Heartbeats, telemetry, fault tolerance, diagnosis (§4C, §5D, §5E)
+    ├── sched_day8.py        # Drain, reconnect, preemption (§9, §10)
+    ├── sched_day10.py       # Checkpoints and migrate on the scheduler, with fake workers (§14)
+    ├── worker_day6.py .. worker_day10.py   # Real worker against a Python fake scheduler (§5E, §9, §13, §14)
     ├── drive_client.py      # Automated client driver (login validation, same-name sessions, logs)
     ├── fake_scheduler.c     # Standalone mock scheduler for isolated client unit testing
     └── progs/               # Test job programs (hello, infinite_loop, sleeper, mem_leak, segfault,
-                             # fpe, writes_home, checkpoint_counter)
+                             # fpe, writes_home, checkpoint_counter, ignore_term)
 ```
 
 ---
@@ -135,13 +142,50 @@ Example:
 | Command | Description |
 |---|---|
 | `nodes` | List registered workers, their state (`ALIVE`, `SUSPECTED`, `DEAD`, `DRAINING`), free/total cores, RAM, GPUs, and active job count. |
-| `submit <binary> -cores <n> -ram <MB> -time <sec> -prio <1-3> [-gpu <n>] [-depends-on <ids>] [-group <id>] [-every <sec>] [-preemptible]` | Submit a job executable path (transferred to the worker) or a bare `PATH` command (such as `ls`), with optional dependencies (`1,2,g3`), group membership, recurring cron interval, or preemption flag. |
-| `status <job_id>` | Show job state, owner, assigned worker, binary, resource request (and effective aged priority), exit code / signal, and failure reason. |
+| `submit <binary> -cores <n> -ram <MB> -time <sec> -prio <1-3> [-gpu <n>] [-depends-on <ids>] [-group <id>] [-every <sec>] [-preemptible]` | Submit a job executable path (transferred to the worker) or a bare `PATH` command (such as `ls`), with optional dependencies (`1,2,g3`), group membership, recurring cron interval, or preemption flag (`-preemptible` lets a priority-1 job kill it, §10). |
+| `status <job_id>` | Show job state, owner, assigned worker, binary, resource request (and effective aged priority), live telemetry, attempts, exit code / signal, failure reason, and the latest checkpoint (number, size, age). |
 | `logs <job_id> [-f]` | Print captured stdout/stderr so far, or stream live output with `-f` until the job finishes or `Ctrl+C` is pressed. |
 | `cancel <job_id>` | Cancel a `QUEUED`, `WAITING`, or `RUNNING` job. |
 | `crons` | List registered recurring cron templates (ID, status, interval, runs, user, command). |
 | `cancel-cron <template_id>` | Stop future runs of a recurring cron template without affecting running or queued copies. |
+| `migrate <job_id>` | Move a `RUNNING` job to another worker; it resumes from its latest checkpoint (§14). |
 | `help` / `exit` | Display command usage or close the client session. |
+
+---
+
+## Design
+
+- **One thread per program, one `poll()` loop.** The scheduler and worker each run a single-threaded event loop. The 1 s scheduling tick and the 2 s heartbeat are poll timeouts; `SIGCHLD` and `SIGINT` reach the loop through a self-pipe. Scheduler sockets are non-blocking with a per-connection frame reader and buffered writer (`src_scheduler/conn.c`), so a slow peer never stalls `status` or `nodes` (§4A).
+- **The scheduler owns all state.** Jobs and workers live in in-memory tables (`jobs.c`, `workers.c`). Workers are stateless apart from their executable cache: they run what they are told and report back.
+- **The scheduling pass** (`pass.c`) follows "Order of Scheduling Decisions" (p.18) step by step: QUEUED jobs only, aging, ordering; then per job the preemption hold (§10), the fair-share quota (§11), the resource match with the DRAINING and migrate exclusions (§9, §14), the tiebreak idle > cached > CPU% > job count (§4D, §13), and no-match handling (preemption, then FIFO stop / PRIORITY skip). After a worker is chosen the checkpoint goes out first, then the binary or the "already cached" header.
+- **Job lifecycle:** `QUEUED → RUNNING → COMPLETED | FAILED | CANCELLED`. A dead worker moves its jobs `RUNNING → LOST → QUEUED` (one attempt each, `FAILED_PERMANENT` after 3). Preemption and migration go `RUNNING → QUEUED` and cost no attempt.
+- **Isolation on the worker:** each job runs in `/tmp/osn_job_<id>` in its own process group, as `nobody` under sudo, with `RLIMIT_CPU`, `RLIMIT_AS`, `RLIMIT_NPROC` and a wall-clock deadline. Output goes to `output.log`, which the worker tails every 500 ms.
+
+## How to Run Each Feature
+
+Start a scheduler, two workers and a client as above (on one machine, give each worker its own `OSN_CACHE_DIR`). Then:
+
+| Feature | Try it |
+|---|---|
+| Scheduling, aging (§4B) | Start the scheduler with `PRIORITY`, fill a worker, submit `-prio 3` then `-prio 1` jobs; `status` shows the aged `(effective N)` priority after 10 s. |
+| Fault tolerance (§4C) | Kill a worker with a running job: `nodes` shows `SUSPECTED`, then `DEAD` after ~6 s, and the job is re-queued (`Attempts: 2 / 3`). |
+| Limits, diagnosis (§5A, §5E) | `submit ./tests/progs/mem_leak ...`, `./tests/progs/segfault`, `./tests/progs/infinite_loop -time 3`; `status` gives the reason. |
+| Logs (§6) | `logs <id> -f` while `./tests/progs/sleeper` runs; Ctrl+C stops following. |
+| Cancel (§5C) | `cancel <id>` on a queued or running job. |
+| Drain (§9) | Type `drain` (or press Ctrl+C) in a worker's terminal: it takes no new jobs and exits once its jobs finish. |
+| Dependencies, groups (§8) | `submit ./tests/progs/sleeper ... -group 1`, then `submit ./tests/progs/hello ... -depends-on g1`: it stays `WAITING` until the group completes; cancelling a dependency cancels its dependents. |
+| Cron (§12) | `submit ./tests/progs/hello ... -every 10` registers a template; `crons` lists it, `cancel-cron <id>` stops future copies. |
+| Preemption (§10) | Fill a worker with `-prio 3 -preemptible` jobs, then submit a `-prio 1` job that needs their room. |
+| Fair share (§11) | Log in as two users; one fills more than half the cores; the other's queued job runs first. |
+| Caching (§13) | Submit the same binary twice: the scheduler logs a transfer, then "already has". `OSN_CACHE_SIZE_MB=2` on a worker shows LRU eviction. |
+| Checkpoints, migrate (§14) | `submit ./tests/progs/checkpoint_counter -cores 1 -ram 256 -time 120 -prio 2`, wait a few seconds, `status <id>` (shows `Checkpoint: #N`), then `migrate <id>`: it continues on the other worker from its last step. Killing its worker gives the same result after the dead-worker timeout. |
+
+### Checkpoints (§14) in detail
+
+- The worker creates `<job_dir>/checkpoint/` (owned by `nobody` under sudo) and exports it as `$OSN_CHECKPOINT_DIR`. A job saves its progress to `state` (write a temp file, then `rename()`).
+- Every 500 ms the worker `stat()`s `state`; when its inode, mtime or size changed it sends the file as `MSG_CHECKPOINT "<job_id> <seq>\n<bytes>"`. When a job exits, the worker looks once more before `JOB_DONE`, so the checkpoint saved on `SIGTERM` during a migrate is never lost. Checkpoints over 1 MB are refused.
+- The scheduler keeps only the newest checkpoint per job, numbering them itself so the count carries on across workers. Whenever the job starts again (migrate, preemption, dead worker) the checkpoint is sent to the chosen worker before `MSG_ASSIGN_JOB`, and the worker writes it to `checkpoint/state` before exec.
+- `migrate <id>`: the worker sends `SIGTERM`, then `SIGKILL` 2 s later. The job returns to `QUEUED` when the worker reports it gone, costs no attempt, and the next placement skips the worker it left if another one qualifies.
 
 ---
 
@@ -192,6 +236,7 @@ Every message on a TCP connection is a single length-prefixed frame in network b
 | `MSG_SUBMIT_REJECT` | `QUEUE_FULL` or `<reason>` | Submission rejected (e.g., queue at 1024 cap or missing binary). |
 | `MSG_STATUS_RESP` | `<multi-line status>` | Ready-to-print job details. |
 | `MSG_CANCEL_RESP` | `<text>` | Cancellation confirmation. |
+| `MSG_MIGRATE_RESP` | `<text>` | Migration started, with the checkpoint the job will resume from. |
 | `MSG_LOGS_DATA` / `MSG_LOGS_END` | `<raw bytes>` / `<job_id> <finished 0\|1>` | Streamed log chunk and end-of-stream marker. |
 | `MSG_EVENT` | `<event text>` | Asynchronous notification pushed to all active sessions of the job's owner; client prefixes `[Event] `. |
 
@@ -233,9 +278,25 @@ make cron_test && ./cron_test
 # Worker isolation and rlimits unit test in C
 make exec_test && ./exec_test
 
-# Protocol-level scheduler test (login, nodes, submit, PATH validation, 1024 queue cap, events)
+# Protocol-level scheduler tests (login, nodes, submit, PATH validation, 1024 queue cap, events)
 python3 tests/sched_day2.py
 python3 tests/sched_day3.py   # ~30 s (aging waits 20 s)
+python3 tests/sched_day5.py
+python3 tests/sched_day6.py
+python3 tests/sched_day8.py   # drain, reconnect, preemption
+python3 tests/sched_day10.py  # checkpoints and migrate
+
+# Real worker against a fake scheduler (~20 s each: UDP discovery falls back first)
+python3 tests/worker_day6.py
+python3 tests/worker_day7.py
+python3 tests/worker_day8.py
+python3 tests/worker_day10.py
+
+# Milestone 4 end to end: checkpoint_counter migrated, and its worker killed (~60 s)
+python3 tests/m4_check.py
+
+# Memory errors and leaks: sanitizer build, then rerun any of the above
+make clean && make SAN="-fsanitize=address,undefined -fno-omit-frame-pointer"
 
 # Client interactive test against real scheduler or mock scheduler (--unit)
 python3 tests/drive_client.py

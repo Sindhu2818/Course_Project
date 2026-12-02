@@ -1,5 +1,7 @@
 CC      = gcc
-CFLAGS  = -Wall -Wextra -g -pthread -Icommon -Isrc_client
+# Sanitizer build (Day 11): make clean && make SAN="-fsanitize=address,undefined -fno-omit-frame-pointer"
+SAN     =
+CFLAGS  = -Wall -Wextra -g -pthread -Icommon -Isrc_client $(SAN)
 HDRS    = $(wildcard common/*.h src_client/*.h src_scheduler/*.h src_worker/*.h)
 COMMON  = common/net.o common/log.o common/discovery.o common/sha256.o
 CLIENT  = src_client/main.o src_client/conn.o src_client/commands.o src_client/display.o
