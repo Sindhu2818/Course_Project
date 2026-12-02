@@ -1,0 +1,428 @@
+diff --git a/Makefile b/Makefile
+index 7c6c326..05a9a43 100644
+--- a/Makefile
++++ b/Makefile
+@@ -7,7 +7,7 @@ COMMON  = common/net.o common/log.o common/discovery.o common/sha256.o
+ CLIENT  = src_client/main.o src_client/conn.o src_client/commands.o src_client/display.o
+ SCHED   = src_scheduler/main.o src_scheduler/loop.o src_scheduler/jobs.o src_scheduler/workers.o \
+           src_scheduler/cache.o src_scheduler/conn.o src_scheduler/handlers.o src_scheduler/pass.o \
+-          src_scheduler/logbuf.o src_scheduler/preempt.o src_scheduler/deps.o src_scheduler/cron.o
++          src_scheduler/logbuf.o src_scheduler/preempt.o src_scheduler/deps.o src_scheduler/cron.o src_scheduler/ckpt.o
+ WORKER_OBJS = src_worker/main.o src_worker/sysinfo.o src_worker/admin.o src_worker/cache.o \
+               src_worker/exec.o src_worker/monitor.o src_worker/telemetry.o src_worker/ckpt.o
+ PROGS   = tests/progs/hello tests/progs/infinite_loop tests/progs/sleeper tests/progs/mem_leak \
+diff --git a/PLAN.md b/PLAN.md
+index 80ad524..661a24a 100644
+--- a/PLAN.md
++++ b/PLAN.md
+@@ -241,9 +241,9 @@ Shared live checklist: https://claude.ai/artifact/YTUXgqjBWGgbi6ojHjM3e1 (tick b
+ - [x] Migrate kill: SIGTERM, then SIGKILL 2 s later
+ 
+ **Sindhu**
+-- [ ] Worker checks `stat()` mtime every 500 ms → CHECKPOINT msg
+-- [ ] Scheduler keeps the latest checkpoint per job; sends it after choose, before the binary
+-- [ ] `status` shows checkpoint number, size and age; client `migrate` command with error messages
++- [x] Worker checks `stat()` mtime every 500 ms → CHECKPOINT msg
++- [x] Scheduler keeps the latest checkpoint per job; sends it after choose, before the binary
++- [x] `status` shows checkpoint number, size and age; client `migrate` command with error messages
+ 
+ **Done when:** `checkpoint_counter` migrates partway through and continues from its last checkpoint.
+ 
+diff --git a/src_client/commands.c b/src_client/commands.c
+index 5c67fb8..04e8e73 100644
+--- a/src_client/commands.c
++++ b/src_client/commands.c
+@@ -61,6 +61,7 @@ static void print_help(void) {
+     puts("  cancel <job_id>              cancel a job");
+     puts("  crons                        list recurring cron templates");
+     puts("  cancel-cron <template_id>    stop future runs of a cron template");
++    puts("  migrate <job_id>             move a RUNNING job to another worker (resumes from its checkpoint)");
+     puts("  help, exit");
+ }
+ 
+@@ -280,6 +281,11 @@ cmd_result_t cmd_handle_line(client_t *c, char *line) {
+         char p[32]; snprintf(p, sizeof p, "%d", id);
+         return send_cmd(c, MSG_CANCEL_CRON_REQ, p);
+     }
++    if (!strcmp(line, "migrate")) {                /* §14 */
++        if (need_job_id(rest, &id, "migrate") < 0) return CMD_LOCAL;
++        char p[32]; snprintf(p, sizeof p, "%d", id);
++        return send_cmd(c, MSG_MIGRATE_REQ, p);
++    }
+     if (!strcmp(line, "help")) {
+         if (*rest) { printf("[Client] Usage: help\n"); return CMD_LOCAL; }
+         print_help();
+diff --git a/src_client/display.c b/src_client/display.c
+index 197862a..0dd38e8 100644
+--- a/src_client/display.c
++++ b/src_client/display.c
+@@ -61,6 +61,7 @@ void display_message(client_t *c, const msg_t *m) {
+     case MSG_CANCEL_RESP:
+     case MSG_CRONS_RESP:
+     case MSG_CANCEL_CRON_RESP:
++    case MSG_MIGRATE_RESP:
+         if (c->discard_replies > 0) { c->discard_replies--; break; }
+         if (idle(c)) fputs("\r\033[K", stdout);
+         printf("%s\n", m->payload);
+diff --git a/src_scheduler/cache.c b/src_scheduler/cache.c
+index 5af2ebd..547be7d 100644
+--- a/src_scheduler/cache.c
++++ b/src_scheduler/cache.c
+@@ -158,7 +158,10 @@ int sched_assign_job(worker_t *w, job_t *j) {
+     if (sched_load_binary(j, &bin_data, &bin_len) < 0) return -1;
+     if (bin_len > 0) sha256_hex(bin_data, bin_len, j->bin_hash);   /* §13: hash by content */
+     else j->bin_hash[0] = '\0';
+-    int rc = sched_send_assign_job(w, j, bin_data, bin_len);
++    /* p.18 "After a worker is chosen": the saved checkpoint first (§14), then the binary. */
++    conn_t *wc = conn_find(w->conn);
++    int rc = wc ? ckpt_send(wc, j) : -1;
++    if (rc == 0) rc = sched_send_assign_job(w, j, bin_data, bin_len);
+     free(bin_data);
+     if (rc < 0) return -1;
+ 
+diff --git a/src_scheduler/ckpt.c b/src_scheduler/ckpt.c
+new file mode 100644
+index 0000000..71df540
+--- /dev/null
++++ b/src_scheduler/ckpt.c
+@@ -0,0 +1,67 @@
++/* Checkpoints on the scheduler (§14).
++ *
++ * Workers stat() each job's $OSN_CHECKPOINT_DIR/state every 500 ms and send a
++ * changed file as MSG_CHECKPOINT "<job_id> <seq>\n<bytes>". The scheduler keeps
++ * only the newest one per job, in memory, and numbers them itself (#1, #2, ...)
++ * so the count carries on across workers: a job restored from #5 saves #6 next.
++ *
++ * Whenever the job starts on a worker again (migrate, preemption, dead worker),
++ * ckpt_send() goes out right after step 3 of the pass picked that worker and
++ * before MSG_ASSIGN_JOB, so the worker can put it in place before exec
++ * ("After a worker is chosen", p.18).
++ */
++#include "scheduler.h"
++#include "log.h"
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++#define TAG "SCHEDULER"
++
++void ckpt_on_msg(worker_t *w, char *payload, uint32_t len) {
++    char *nl = memchr(payload, '\n', len);
++    int id = 0, wseq = 0;
++    if (!nl || sscanf(payload, "%d %d", &id, &wseq) != 2 || id < 1) {
++        log_line(TAG, "Malformed CHECKPOINT from Worker %d", w->id);
++        return;
++    }
++    job_t *j = job_find(id);
++    /* A migrating job's last checkpoint arrives just before its JOB_DONE, while it
++     * is still RUNNING. Anything from a worker the job is not on is stale. */
++    if (!j || j->state != JOB_RUNNING || j->worker_id != w->id) {
++        log_line(TAG, "Ignoring stale CHECKPOINT for Job %d from Worker %d", id, w->id);
++        return;
++    }
++    size_t hdr = (size_t)(nl - payload) + 1;
++    size_t n = len - hdr;
++    if (n > CKPT_MAX_BYTES) {
++        log_line(TAG, "Job %d: checkpoint of %zu bytes from Worker %d is over the %u byte limit; ignored",
++                 id, n, w->id, CKPT_MAX_BYTES);
++        return;
++    }
++    void *copy = malloc(n ? n : 1);
++    if (!copy) { log_line(TAG, "Job %d: out of memory storing a checkpoint", id); return; }
++    memcpy(copy, payload + hdr, n);
++    free(j->ckpt_data);
++    j->ckpt_data = copy;
++    j->ckpt_len = n;
++    j->ckpt_seq++;
++    j->ckpt_ms = now_ms();
++    log_line(TAG, "Job %d: checkpoint #%d (%zu bytes) from Worker %d", j->id, j->ckpt_seq, n, w->id);
++}
++
++int ckpt_send(conn_t *c, const job_t *j) {
++    if (!j->ckpt_seq || !j->ckpt_data) return 0;
++    char hdr[48];
++    int hl = snprintf(hdr, sizeof hdr, "%d %d\n", j->id, j->ckpt_seq);
++    size_t total = (size_t)hl + j->ckpt_len;
++    char *frame = malloc(total);
++    if (!frame) return -1;
++    memcpy(frame, hdr, (size_t)hl);
++    memcpy(frame + hl, j->ckpt_data, j->ckpt_len);
++    int rc = conn_send(c, MSG_CHECKPOINT, frame, (uint32_t)total);
++    free(frame);
++    if (rc == 0)
++        log_line(TAG, "Job %d: sent checkpoint #%d (%zu bytes) -> Worker %d", j->id, j->ckpt_seq, j->ckpt_len, c->worker_id);
++    return rc;
++}
+diff --git a/src_scheduler/handlers.c b/src_scheduler/handlers.c
+index 79674a0..dc9d0e8 100644
+--- a/src_scheduler/handlers.c
++++ b/src_scheduler/handlers.c
+@@ -236,6 +236,10 @@ static void on_status(conn_t *c, char *payload) {
+             sb_printf(&b, "\n[Job %d] Exit Code: %d", j->id, j->exit_code);
+     }
+     if (j->reason[0]) sb_printf(&b, "\n[Job %d] Reason: %s", j->id, j->reason);
++    if (j->ckpt_seq > 0) {                  /* §14: latest checkpoint: number, size, age */
++        long age_s = (now_ms() - j->ckpt_ms) / 1000;
++        sb_printf(&b, "\n[Job %d] Checkpoint: #%d, %zu bytes, %lds ago", j->id, j->ckpt_seq, j->ckpt_len, age_s);
++    }
+     if (b.s) conn_send(c, MSG_STATUS_RESP, b.s, (uint32_t)b.len);
+     else     conn_sendf(c, MSG_ERROR, "Scheduler out of memory");
+     free(b.s);
+@@ -790,8 +794,11 @@ void handle_msg(conn_t *c, uint16_t type, char *payload, uint32_t len) {
+         if (w && sscanf(payload, "%d %64s", &id, hash) == 2) sched_on_cache_miss(w, id, hash);
+         return;
+     }
+-    case MSG_CHECKPOINT:                    /* §14 */
++    case MSG_CHECKPOINT: {                  /* §14 */
++        worker_t *w = worker_find(c->worker_id);
++        if (w) ckpt_on_msg(w, payload, len);
+         return;
++    }
+     default:
+         log_line(TAG, "Ignoring unexpected message type %u from Worker %d", type, c->worker_id);
+         return;
+diff --git a/src_scheduler/scheduler.h b/src_scheduler/scheduler.h
+index 3ecf7d3..f99dcfb 100644
+--- a/src_scheduler/scheduler.h
++++ b/src_scheduler/scheduler.h
+@@ -84,11 +84,11 @@ typedef struct job {
+     /* executable caching (§13) */
+     char         bin_hash[HASH_HEX_LEN + 1];
+ 
+-    /* checkpoints (§14) */
++    /* checkpoints (§14): latest one only, numbered by the scheduler from 1 */
+     void        *ckpt_data;
+     size_t       ckpt_len;
+-    int          ckpt_seq;
+-    long         ckpt_ms;
++    int          ckpt_seq;            /* 0 = none yet */
++    long         ckpt_ms;             /* when it arrived (for the age in `status`) */
+ 
+     /* live telemetry from heartbeats (§5D) */
+     long         rss_kb;
+@@ -267,4 +267,9 @@ int  sched_assign_job(worker_t *w, job_t *j);
+ int  sched_hash_binary(job_t *j);               /* fills j->bin_hash once; 1 if the job has a hash */
+ void sched_on_cache_miss(worker_t *w, int job_id, const char *hash);   /* §13: resend the full file */
+ 
++/* ckpt.c: latest checkpoint per job, kept in memory and restored on the next worker (§14) */
++#define CKPT_MAX_BYTES (1024u * 1024u)  /* checkpoints are meant to be a few KB */
++void ckpt_on_msg(worker_t *w, char *payload, uint32_t len);   /* MSG_CHECKPOINT from a worker */
++int  ckpt_send(conn_t *c, const job_t *j);   /* before ASSIGN_JOB; 0 if sent or none, -1 on error */
++
+ #endif
+diff --git a/src_worker/monitor.c b/src_worker/monitor.c
+index 9a49c1b..08a602c 100644
+--- a/src_worker/monitor.c
++++ b/src_worker/monitor.c
+@@ -11,6 +11,10 @@
+  *  - On the same 500 ms tick each job's RSS, CPU time and page faults are
+  *    sampled (telemetry.c) for the heartbeat, and the peak RSS is kept for the
+  *    final report (§5D).
++ *  - Also every 500 ms, stat() each job's $OSN_CHECKPOINT_DIR/state. When its
++ *    inode, mtime or size changed, read it and send it as MSG_CHECKPOINT (§14).
++ *    A job that exits gets one last look before JOB_DONE, so the checkpoint it
++ *    saved on SIGTERM reaches the scheduler before the job dir is removed.
+  */
+ #define _XOPEN_SOURCE 700
+ #define _DEFAULT_SOURCE
+@@ -25,6 +29,7 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <sys/resource.h>
++#include <sys/stat.h>
+ #include <sys/time.h>
+ #include <sys/types.h>
+ #include <sys/wait.h>
+@@ -32,6 +37,15 @@
+ #include <unistd.h>
+ 
+ #define OUTPUT_CHUNK (64 * 1024)        /* max bytes per JOB_OUTPUT frame */
++#define CKPT_MAX_BYTES (1024 * 1024)    /* §14: checkpoints are meant to be a few KB; refuse silly ones */
++
++/* What the last checkpoint file looked like, to spot a new one by stat() alone. */
++typedef struct {
++    int       seen;                     /* a state file existed at the last look */
++    ino_t     ino;                      /* rename() of a fresh temp file changes the inode */
++    long long mtime_ns;
++    off_t     size;
++} ckpt_stamp_t;
+ 
+ typedef struct {
+     int       used;
+@@ -48,6 +62,9 @@ typedef struct {
+     job_usage_t usage;                  /* latest telemetry sample (§5D) */
+     long      peak_rss_kb;              /* highest RSS seen while sampling */
+     long long kill_at_ms;               /* migrate: SIGKILL at this time if SIGTERM was ignored (0 = none) */
++    ckpt_stamp_t ckpt;                  /* §14: last checkpoint file seen */
++    int       ckpt_seq;                 /* checkpoints sent for this job by this worker */
++    int       ckpt_too_big;             /* already warned about an oversized checkpoint */
+ } mjob_t;
+ 
+ /* §5E: signal number -> "SIGSEGV (Segmentation fault)" style text. */
+@@ -116,6 +133,84 @@ static mjob_t *find_pid(pid_t pid) {
+     return NULL;
+ }
+ 
++/* ---- checkpoint watcher (§14) ---- */
++
++static void ckpt_path(const mjob_t *j, char *buf, size_t cap) {
++    snprintf(buf, cap, "%s/%s/%s", j->job_dir, CKPT_SUBDIR, CKPT_FILE);
++}
++
++static long long stat_mtime_ns(const struct stat *st) {
++#ifdef __APPLE__
++    return (long long)st->st_mtimespec.tv_sec * 1000000000LL + st->st_mtimespec.tv_nsec;
++#else
++    return (long long)st->st_mtim.tv_sec * 1000000000LL + st->st_mtim.tv_nsec;
++#endif
++}
++
++/* Current stamp of the job's state file; seen = 0 if there is none. */
++static ckpt_stamp_t ckpt_stamp(const mjob_t *j) {
++    ckpt_stamp_t s = {0};
++    char path[PATH_MAX + 64];
++    ckpt_path(j, path, sizeof path);
++    struct stat st;
++    if (stat(path, &st) == 0 && S_ISREG(st.st_mode)) {
++        s.seen = 1;
++        s.ino = st.st_ino;
++        s.mtime_ns = stat_mtime_ns(&st);
++        s.size = st.st_size;
++    }
++    return s;
++}
++
++/* If the state file changed since the last look, send it. -1 on a socket error. */
++static int check_checkpoint(int fd, mjob_t *j, const char *tag) {
++    ckpt_stamp_t now = ckpt_stamp(j);
++    if (!now.seen) return 0;
++    if (j->ckpt.seen && now.ino == j->ckpt.ino && now.mtime_ns == j->ckpt.mtime_ns && now.size == j->ckpt.size)
++        return 0;
++    j->ckpt = now;
++    if (now.size > CKPT_MAX_BYTES) {
++        if (!j->ckpt_too_big)
++            log_line(tag, "WARNING: Job %d: checkpoint is %lld bytes, over the %d byte limit; not sent.",
++                     j->id, (long long)now.size, CKPT_MAX_BYTES);
++        j->ckpt_too_big = 1;
++        return 0;
++    }
++
++    char path[PATH_MAX + 64];
++    ckpt_path(j, path, sizeof path);
++    int cf = open(path, O_RDONLY);
++    if (cf < 0) return 0;               /* replaced between stat and open: next tick */
++    char hdr[48];
++    int hl = snprintf(hdr, sizeof hdr, "%d %d\n", j->id, j->ckpt_seq + 1);
++    size_t cap = (size_t)hl + (size_t)now.size + 1;
++    char *frame = malloc(cap);
++    if (!frame) { close(cf); return 0; }
++    memcpy(frame, hdr, (size_t)hl);
++    size_t got = 0;
++    for (;;) {                          /* read what is there now, even if it grew */
++        if ((size_t)hl + got == cap) break;
++        ssize_t n = read(cf, frame + hl + got, cap - (size_t)hl - got);
++        if (n < 0 && errno == EINTR) continue;
++        if (n <= 0) break;
++        got += (size_t)n;
++    }
++    close(cf);
++
++    int rc = 0;
++    if (fd >= 0) {
++        if (send_msg(fd, MSG_CHECKPOINT, frame, (uint32_t)((size_t)hl + got)) < 0) {
++            log_line(tag, "WARNING: Job %d: failed to send checkpoint.", j->id);
++            rc = -1;
++        } else {
++            j->ckpt_seq++;
++            log_line(tag, "Job %d: checkpoint #%d (%zu bytes) sent to the scheduler.", j->id, j->ckpt_seq, got);
++        }
++    }
++    free(frame);
++    return rc;
++}
++
+ int monitor_add(const worker_job_spec_t *spec, pid_t pid) {
+     for (int i = 0; i < MONITOR_MAX_JOBS; i++) {
+         mjob_t *j = &g_mjobs[i];
+@@ -129,6 +224,8 @@ int monitor_add(const worker_job_spec_t *spec, pid_t pid) {
+         j->deadline_ms = monitor_now_ms() + (long long)spec->time_limit_s * 1000;
+         snprintf(j->job_dir, sizeof j->job_dir, "%s", spec->job_dir);
+         if (!spec->is_path_cmd && strcmp(spec->hash, "-")) snprintf(j->hash, sizeof j->hash, "%s", spec->hash);
++        /* A checkpoint restored before exec is the scheduler's own copy: don't send it back. */
++        j->ckpt = ckpt_stamp(j);
+         g_count++;
+         return 0;
+     }
+@@ -215,6 +312,7 @@ static void finish_job(int fd, mjob_t *j, int status, const struct rusage *ru, c
+ 
+     if (fd >= 0) {
+         send_new_output(fd, j, tag);
++        check_checkpoint(fd, j, tag);   /* §14: e.g. the one saved on SIGTERM during a migrate */
+         if (send_msgf(fd, MSG_JOB_DONE,
+                       "id=%d state=%s exit=%d sig=%d peak_rss_kb=%ld cpu_ms=%ld faults=%ld\n%s",
+                       j->id, ok ? "COMPLETED" : "FAILED", exit_code, sig,
+@@ -292,8 +390,11 @@ void monitor_tick(int sched_fd, const char *tag) {
+     }
+     if (now >= g_next_tail_ms) {
+         sample_all(tag);
+-        for (int i = 0; i < MONITOR_MAX_JOBS; i++)
+-            if (g_mjobs[i].used && sched_fd >= 0) send_new_output(sched_fd, &g_mjobs[i], tag);
++        for (int i = 0; i < MONITOR_MAX_JOBS; i++) {
++            if (!g_mjobs[i].used || sched_fd < 0) continue;
++            send_new_output(sched_fd, &g_mjobs[i], tag);
++            check_checkpoint(sched_fd, &g_mjobs[i], tag);   /* §14: every 500 ms */
++        }
+         g_next_tail_ms = now + MONITOR_TAIL_MS;
+     }
+ }
+diff --git a/tests/worker_day10.py b/tests/worker_day10.py
+index 79c8bee..8bdd1a8 100644
+--- a/tests/worker_day10.py
++++ b/tests/worker_day10.py
+@@ -46,13 +46,41 @@ def main():
+         print("fresh start and env")
+         assign(c, 2, CK)
+         check("starting from scratch" in output(c, 2, "scratch"), "job 2 without a checkpoint starts from scratch")
++        print("checkpoint watcher")
++        ck = []
++        def collect(until, limit=8):
++            """Read frames until a JOB_DONE for job 2 or until_text; keep job 2's checkpoints."""
++            end = time.time() + limit
++            while time.time() < end:
++                t, p = c.recv()
++                if t == "CHECKPOINT" and p.startswith(b"2 "): ck.append(p)
++                if t == "JOB_DONE" and p.startswith(b"id=2 "): return p.decode()
++                if until and len(ck) >= until: return None
++            return None
++        collect(2)
++        check(len(ck) >= 2, "a running job's checkpoints are sent as they change (%d so far)" % len(ck))
++        if ck:
++            hdr, body = ck[-1].split(b"\n", 1)
++            check(hdr == b"2 %d" % len(ck) and body.strip().isdigit(), "frame is '<job_id> <seq>\\n<state bytes>' -> %r" % ck[-1])
+         print("migrate")
+-        time.sleep(2.3)
+         c.send("MIGRATE", "2")
+-        r, p = w6.job_done(c, 2)
+-        check("Migrated to another worker" in r and "sig=" in p, "job 2 stops with the migrate reason -> %r" % r)
+-        st = open("/tmp/osn_job_2/checkpoint/state").read().split()[0] if os.path.exists("/tmp/osn_job_2/checkpoint/state") else None
+-        check(st is not None and int(st) >= 2, "its last checkpoint (step %s) is on disk for the scheduler to collect" % st)
++        n_before = len(ck)
++        p = collect(0)
++        r = p.split("\n", 1)[1] if p and "\n" in p else ""
++        check(p is not None and "Migrated to another worker" in r and "sig=" in p, "job 2 stops with the migrate reason -> %r" % r)
++        last = ck[-1].split(b"\n", 1)[1].strip() if len(ck) > n_before else b""
++        check(len(ck) > n_before and last.isdigit(), "the checkpoint saved on SIGTERM arrives before JOB_DONE (step %s)" % last.decode())
++        check(not os.path.exists("/tmp/osn_job_2"), "and the job dir is cleaned up afterwards")
++
++        print("restored checkpoint is not sent back")
++        c.send("CHECKPOINT", b"4 1\n9\n"); time.sleep(0.2)
++        assign(c, 4, CK, "", 30)
++        got, end = [], time.time() + 0.8           # within the first second, before step 10 is saved
++        while time.time() < end:
++            t, p = c.recv()
++            if t == "CHECKPOINT" and p.startswith(b"4 "): got.append(p)
++        check(not got, "a job restored from a checkpoint does not echo it to the scheduler")
++        c.send("CANCEL_JOB", "4"); w6.job_done(c, 4)
+ 
+         print("migrate kill")
+         assign(c, 3, "tests/progs/ignore_term"); time.sleep(0.8)
