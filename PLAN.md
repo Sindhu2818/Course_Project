@@ -219,9 +219,9 @@ Shared live checklist: https://claude.ai/artifact/YTUXgqjBWGgbi6ojHjM3e1 (tick b
 - [x] Run the A, B, A, C test with a 2 MB cache: B is evicted
 
 **Sindhu**
-- [ ] `-every` templates with their own IDs; 1 s timer injects copies (§12)
-- [ ] Event "Cron 1 injected Job 7 (run #3)"; reject `-every` combined with `-depends-on`
-- [ ] `crons` and `cancel-cron` commands in the client
+- [x] `-every` templates with their own IDs; 1 s timer injects copies (§12)
+- [x] Event "Cron 1 injected Job 7 (run #3)"; reject `-every` combined with `-depends-on`
+- [x] `crons` and `cancel-cron` commands in the client
 
 **Done when:** every M3 section (8, 10–13) demoed. Tag `m3`.
 

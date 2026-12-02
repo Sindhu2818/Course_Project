@@ -128,7 +128,7 @@ def run():
                           ("cores=0 ram=1 time=1 prio=1\nls", "0 cores"),
                           ("cores=1 ram=1 time=1\nls", "missing prio"),
                           ("cores=1 ram=1 time=1 prio=1 prio=2\nls", "duplicate option"),
-                          ("cores=1 ram=1 time=1 prio=1 every=30\nls", "option from a later section"),
+                          ("cores=1 ram=1 time=1 prio=1 unknownopt=1\nls", "unknown option"),
                           ("cores=1 ram=1 time=1 prio=1\n/no/such/file", "unreadable path"),
                           ("cores=1 ram=1 time=1 prio=1\nnosuchcmd_in_path_xyz", "unknown PATH command"),
                           ("cores=1 ram=1 time=1 prio=1\n", "empty binary"),
@@ -136,7 +136,7 @@ def run():
         r = c.ask("SUBMIT", payload)
         check(r[0] == "SUBMIT_REJECT", "rejects %s (%s)" % (what, r[1]))
     check(c.ask("LOGS_REQ", "99 0")[0] == "ERROR", "logs of unknown job is an error")
-    check(c.ask("CRONS_REQ")[0] == "ERROR", "unbuilt command still gets a reply")
+    check(c.ask("MIGRATE_REQ", "1")[0] == "ERROR", "unbuilt command still gets a reply")
 
     print("non-blocking")
     stall = Peer(); stall.s.sendall(b"\x00\x00")            # half a header, then silence

@@ -147,6 +147,7 @@ int sched_run(void) {
             g_pass_wanted = 1;
             workers_check_heartbeats(now);
             conn_reap(handle_close);
+            crons_tick(now);
         }
         if (g_pass_wanted) schedule_pass();
     }

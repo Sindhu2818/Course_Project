@@ -78,6 +78,7 @@ int main(int argc, char **argv) {
     net_init();
     jobs_init();
     workers_init();
+    crons_init();
 
     /* Bind TCP before announcing anything, so a busy port fails cleanly. */
     g_cfg.listen_fd = tcp_listen(g_cfg.port);
@@ -99,6 +100,7 @@ int main(int argc, char **argv) {
     int rc = sched_run();
 
     close(g_cfg.listen_fd);
+    crons_free_all();
     jobs_free_all();
     workers_free_all();
     return rc;

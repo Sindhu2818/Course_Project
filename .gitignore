@@ -18,6 +18,7 @@
 /logs_test
 /cancel_test
 /deps_test
+/cron_test
 __pycache__/
 # macOS debug symbols from one-step -g builds (tests/progs)
 *.dSYM/

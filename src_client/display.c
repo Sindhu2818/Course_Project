@@ -35,9 +35,14 @@ void display_message(client_t *c, const msg_t *m) {
         int id = 0;
         char note[256] = "";
         sscanf(m->payload, "%d %255[^\n]", &id, note);
-        if (note[0]) printf("[Client] Job submitted (%s).\n", note);
-        else         puts("[Client] Job submitted.");
-        printf("[Client] Job ID assigned: %d\n", id);
+        if (!strncmp(note, "CRON ", 5)) {
+            printf("[Client] Cron template registered (%s).\n", note + 5);
+            printf("[Client] Template ID assigned: %d\n", id);
+        } else {
+            if (note[0]) printf("[Client] Job submitted (%s).\n", note);
+            else         puts("[Client] Job submitted.");
+            printf("[Client] Job ID assigned: %d\n", id);
+        }
         finish_reply(c);
         break;
     }
@@ -54,6 +59,8 @@ void display_message(client_t *c, const msg_t *m) {
     case MSG_NODES_RESP:
     case MSG_STATUS_RESP:
     case MSG_CANCEL_RESP:
+    case MSG_CRONS_RESP:
+    case MSG_CANCEL_CRON_RESP:
         if (c->discard_replies > 0) { c->discard_replies--; break; }
         if (idle(c)) fputs("\r\033[K", stdout);
         printf("%s\n", m->payload);

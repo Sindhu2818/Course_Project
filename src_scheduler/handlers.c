@@ -218,6 +218,8 @@ static void on_status(conn_t *c, char *payload) {
     }
     if (j->group_id > 0)
         sb_printf(&b, "\n[Job %d] Group: %d", j->id, j->group_id);
+    if (j->cron_id > 0)
+        sb_printf(&b, "\n[Job %d] Cron: template %d (run #%d)", j->id, j->cron_id, j->cron_run);
     if (j->ndeps > 0) {
         sb_printf(&b, "\n[Job %d] Depends on: ", j->id);
         for (int i = 0; i < j->ndeps; i++)
@@ -246,9 +248,9 @@ static void on_submit(conn_t *c, char *payload) {
     *nl = '\0';
     const char *bin = nl + 1;
 
-    int cores = 0, ram = 0, time_s = 0, prio = 0, gpu = 0, group_id = 0;
+    int cores = 0, ram = 0, time_s = 0, prio = 0, gpu = 0, group_id = 0, every_s = 0;
     int seen_c = 0, seen_r = 0, seen_t = 0, seen_p = 0, seen_g = 0;
-    int seen_pre = 0, preemptible = 0, seen_grp = 0, seen_dep = 0;
+    int seen_pre = 0, preemptible = 0, seen_grp = 0, seen_dep = 0, seen_every = 0;
     const char *dep_spec = NULL;
     char *save = NULL;
     for (char *tok = strtok_r(payload, " \t\r", &save); tok; tok = strtok_r(NULL, " \t\r", &save)) {
@@ -270,10 +272,10 @@ static void on_submit(conn_t *c, char *payload) {
         else if (!strcmp(k, "prio"))  { dst = &prio;     seen = &seen_p; hi = 3; }
         else if (!strcmp(k, "gpu"))   { dst = &gpu;      seen = &seen_g; lo = 0; }
         else if (!strcmp(k, "group")) { dst = &group_id; seen = &seen_grp; }
+        else if (!strcmp(k, "every")) { dst = &every_s;  seen = &seen_every; }
         else if (!strcmp(k, "preemptible")) { dst = &preemptible; seen = &seen_pre; lo = 0; hi = 1; }
         else {
-            /* -every arrives with §12 */
-            conn_sendf(c, MSG_SUBMIT_REJECT, "Option '%s' is not supported yet", k);
+            conn_sendf(c, MSG_SUBMIT_REJECT, "Option '%s' is not supported", k);
             return;
         }
         if (*seen) { conn_sendf(c, MSG_SUBMIT_REJECT, "Option '%s' given twice", k); return; }
@@ -287,6 +289,10 @@ static void on_submit(conn_t *c, char *payload) {
     }
     if (!seen_c || !seen_r || !seen_t || !seen_p) {
         conn_sendf(c, MSG_SUBMIT_REJECT, "cores, ram, time and prio are required");
+        return;
+    }
+    if (seen_every && seen_dep) {
+        conn_sendf(c, MSG_SUBMIT_REJECT, "Cannot combine -every with -depends-on");
         return;
     }
 
@@ -317,6 +323,13 @@ static void on_submit(conn_t *c, char *payload) {
         }
     } else if (sched_find_in_path(bin, NULL, 0) < 0) {
         conn_sendf(c, MSG_SUBMIT_REJECT, "Command '%s' not found in PATH", bin);
+        return;
+    }
+
+    /* §12: -every registers a recurring template instead of a single job. */
+    if (seen_every) {
+        cron_register(c, every_s, cores, ram, gpu, time_s, prio,
+                      group_id, preemptible, is_path_cmd, bin);
         return;
     }
 
@@ -675,8 +688,10 @@ void handle_msg(conn_t *c, uint16_t type, char *payload, uint32_t len) {
         case MSG_STATUS_REQ: on_status(c, payload); return;
         case MSG_SUBMIT:     on_submit(c, payload); return;
         case MSG_LOGS_REQ:   on_logs_req(c, payload); return;
-        case MSG_LOGS_STOP:  on_logs_stop(c, payload); return;
-        case MSG_CANCEL_REQ: on_cancel(c, payload); return;
+        case MSG_LOGS_STOP:       on_logs_stop(c, payload); return;
+        case MSG_CANCEL_REQ:      on_cancel(c, payload); return;
+        case MSG_CRONS_REQ:       cron_handle_list(c); return;
+        case MSG_CANCEL_CRON_REQ: cron_handle_cancel(c, payload); return;
         default:
             if (is_client_request(type)) conn_sendf(c, MSG_ERROR, "Command not available yet");
             else conn_sendf(c, MSG_ERROR, "Unexpected message type %u from a client", type);

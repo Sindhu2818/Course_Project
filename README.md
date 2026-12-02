@@ -30,6 +30,7 @@ A fault-tolerant distributed compute cluster written in C over plain TCP and UDP
 │   ├── workers.c            # Worker table, resource accounting, worker state logging (§2B, §7)
 │   ├── pass.c               # Scheduling pass: order, match, choose, no-match (§4B, §4D, §11)
 │   ├── deps.c               # Job dependencies (-depends-on), groups (-group), cascading cancel (§8)
+│   ├── cron.c               # Recurring (cron) job templates, 1 s timer injection, crons/cancel-cron (§12)
 │   ├── preempt.c            # Priority-1 job preemption and victim resource holds (§10)
 │   ├── logbuf.c             # 64 KB per-job output ring buffer and live `logs -f` streaming (§6)
 │   └── cache.c              # Binary loader, PATH command resolution, MSG_ASSIGN_JOB packer (§1, §13)
@@ -54,6 +55,7 @@ A fault-tolerant distributed compute cluster written in C over plain TCP and UDP
     ├── logs_test.c          # Streaming logs & 64 KB ring buffer test in C (§6)
     ├── cancel_test.c        # Job cancellation & SUSPECTED/DEAD worker warnings test in C (§5C, §4C)
     ├── deps_test.c          # Job dependencies, groups & cascading cancel test in C (§8)
+    ├── cron_test.c          # Recurring (cron) templates, timer injection & cancel-cron test in C (§12)
     ├── exec_test.c          # Unit test for worker job isolation, rlimits, and output capture
     ├── sched_day2.py        # Protocol-level test suite for scheduler handlers, events, and queue cap
     ├── sched_day3.py        # Scheduling pass: FIFO/PRIORITY order, aging, choose, full-queue latency
@@ -133,10 +135,12 @@ Example:
 | Command | Description |
 |---|---|
 | `nodes` | List registered workers, their state (`ALIVE`, `SUSPECTED`, `DEAD`, `DRAINING`), free/total cores, RAM, GPUs, and active job count. |
-| `submit <binary> -cores <n> -ram <MB> -time <sec> -prio <1-3> [-gpu <n>] [-depends-on <ids>] [-group <id>] [-preemptible]` | Submit a job executable path (transferred to the worker) or a bare `PATH` command (such as `ls`), with optional dependencies (`1,2,g3`), group membership, or preemption flag. |
+| `submit <binary> -cores <n> -ram <MB> -time <sec> -prio <1-3> [-gpu <n>] [-depends-on <ids>] [-group <id>] [-every <sec>] [-preemptible]` | Submit a job executable path (transferred to the worker) or a bare `PATH` command (such as `ls`), with optional dependencies (`1,2,g3`), group membership, recurring cron interval, or preemption flag. |
 | `status <job_id>` | Show job state, owner, assigned worker, binary, resource request (and effective aged priority), exit code / signal, and failure reason. |
 | `logs <job_id> [-f]` | Print captured stdout/stderr so far, or stream live output with `-f` until the job finishes or `Ctrl+C` is pressed. |
 | `cancel <job_id>` | Cancel a `QUEUED`, `WAITING`, or `RUNNING` job. |
+| `crons` | List registered recurring cron templates (ID, status, interval, runs, user, command). |
+| `cancel-cron <template_id>` | Stop future runs of a recurring cron template without affecting running or queued copies. |
 | `help` / `exit` | Display command usage or close the client session. |
 
 ---
@@ -222,6 +226,9 @@ make cancel_test && ./cancel_test
 
 # Job dependencies, groups & cascading cancellation test in C
 make deps_test && ./deps_test
+
+# Recurring (cron) jobs test in C
+make cron_test && ./cron_test
 
 # Worker isolation and rlimits unit test in C
 make exec_test && ./exec_test

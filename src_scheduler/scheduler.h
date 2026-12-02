@@ -238,6 +238,16 @@ void deps_format_wait_note(const job_t *j, char *buf, size_t cap);
 void deps_check_after_submit(job_t *j);
 void deps_on_job_state(const job_t *changed);
 
+/* cron.c: §12 recurring (cron) job templates (-every, crons, cancel-cron) */
+void crons_init(void);
+void crons_free_all(void);
+int  cron_register(conn_t *c, int interval_s, int cores, int ram_mb, int gpu,
+                   int time_s, int prio, int group_id, int preemptible,
+                   int is_path_cmd, const char *binary);
+void crons_tick(long now);
+void cron_handle_list(conn_t *c);
+void cron_handle_cancel(conn_t *c, const char *payload);
+
 /* pass.c: one scheduling pass, order -> match -> choose -> no-match (§4B) */
 void schedule_pass(void);
 

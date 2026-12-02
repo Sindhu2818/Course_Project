@@ -55,10 +55,12 @@ static cmd_result_t send_cmd(client_t *c, uint16_t type, const char *payload) {
 static void print_help(void) {
     puts("Commands:");
     puts("  nodes                        list workers and their resources");
-    puts("  submit <binary> -cores <n> -ram <MB> -time <sec> -prio <1-3> [-gpu <n>] [-depends-on <ids>] [-group <id>] [-preemptible]");
+    puts("  submit <binary> -cores <n> -ram <MB> -time <sec> -prio <1-3> [-gpu <n>] [-depends-on <ids>] [-group <id>] [-every <sec>] [-preemptible]");
     puts("  status <job_id>              state of a job");
     puts("  logs <job_id> [-f]           output so far (-f follows; Ctrl+C stops following)");
     puts("  cancel <job_id>              cancel a job");
+    puts("  crons                        list recurring cron templates");
+    puts("  cancel-cron <template_id>    stop future runs of a cron template");
     puts("  help, exit");
 }
 
@@ -67,8 +69,9 @@ static cmd_result_t do_submit(client_t *c, char *rest) {
     char *bin = strtok_r(rest, WS_DELIMS, &save);
     if (!bin) { print_help(); return CMD_LOCAL; }
 
-    int cores = -1, ram = -1, time_s = -1, prio = -1, gpu = 0, group_id = 0;
-    int seen_cores = 0, seen_ram = 0, seen_time = 0, seen_prio = 0, seen_gpu = 0, seen_group = 0;
+    int cores = -1, ram = -1, time_s = -1, prio = -1, gpu = 0, group_id = 0, every_s = 0;
+    int seen_cores = 0, seen_ram = 0, seen_time = 0, seen_prio = 0, seen_gpu = 0;
+    int seen_group = 0, seen_every = 0;
     int preemptible = 0;
     const char *depends = NULL;
     char *flag;
@@ -95,6 +98,7 @@ static cmd_result_t do_submit(client_t *c, char *rest) {
         else if (!strcmp(flag, "-prio"))  { target = &prio;     seen = &seen_prio;  lo = 1; hi = 3; }
         else if (!strcmp(flag, "-gpu"))   { target = &gpu;      seen = &seen_gpu;   lo = 0; }
         else if (!strcmp(flag, "-group")) { target = &group_id; seen = &seen_group; lo = 1; }
+        else if (!strcmp(flag, "-every")) { target = &every_s;  seen = &seen_every; lo = 1; }
         else {
             printf("[Client] Unknown or not yet supported flag: %s\n", flag);
             return CMD_LOCAL;
@@ -112,6 +116,10 @@ static cmd_result_t do_submit(client_t *c, char *rest) {
     }
     if (!seen_cores || !seen_ram || !seen_time || !seen_prio) {
         printf("[Client] -cores, -ram, -time and -prio are required.\n");
+        return CMD_LOCAL;
+    }
+    if (seen_every && depends) {
+        printf("[Client] Cannot combine -every with -depends-on.\n");
         return CMD_LOCAL;
     }
 
@@ -148,11 +156,13 @@ static cmd_result_t do_submit(client_t *c, char *rest) {
         return CMD_LOCAL;
     }
     char grp_opt[32] = "";
+    char every_opt[32] = "";
     if (seen_group) snprintf(grp_opt, sizeof grp_opt, " group=%d", group_id);
+    if (seen_every) snprintf(every_opt, sizeof every_opt, " every=%d", every_s);
 
-    int n = snprintf(payload, cap, "cores=%d ram=%d time=%d prio=%d gpu=%d%s%s%s%s\n%s",
+    int n = snprintf(payload, cap, "cores=%d ram=%d time=%d prio=%d gpu=%d%s%s%s%s%s\n%s",
                      cores, ram, time_s, prio, gpu,
-                     grp_opt,
+                     grp_opt, every_opt,
                      depends ? " depends=" : "", depends ? depends : "",
                      preemptible ? " preemptible=1" : "",
                      path);
@@ -255,6 +265,20 @@ cmd_result_t cmd_handle_line(client_t *c, char *line) {
         if (need_job_id(rest, &id, "cancel") < 0) return CMD_LOCAL;
         char p[32]; snprintf(p, sizeof p, "%d", id);
         return send_cmd(c, MSG_CANCEL_REQ, p);
+    }
+    if (!strcmp(line, "crons")) {
+        if (*rest) { printf("[Client] Usage: crons\n"); return CMD_LOCAL; }
+        return send_cmd(c, MSG_CRONS_REQ, "");
+    }
+    if (!strcmp(line, "cancel-cron")) {
+        char *save = NULL;
+        char *tok = strtok_r(rest, WS_DELIMS, &save);
+        if (!tok || parse_int(tok, 1, INT_MAX, &id) < 0 || strtok_r(NULL, WS_DELIMS, &save) != NULL) {
+            printf("[Client] Usage: cancel-cron <template_id>\n");
+            return CMD_LOCAL;
+        }
+        char p[32]; snprintf(p, sizeof p, "%d", id);
+        return send_cmd(c, MSG_CANCEL_CRON_REQ, p);
     }
     if (!strcmp(line, "help")) {
         if (*rest) { printf("[Client] Usage: help\n"); return CMD_LOCAL; }
