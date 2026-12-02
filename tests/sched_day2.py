@@ -136,7 +136,8 @@ def run():
         r = c.ask("SUBMIT", payload)
         check(r[0] == "SUBMIT_REJECT", "rejects %s (%s)" % (what, r[1]))
     check(c.ask("LOGS_REQ", "99 0")[0] == "ERROR", "logs of unknown job is an error")
-    check(c.ask("MIGRATE_REQ", "1")[0] == "ERROR", "unbuilt command still gets a reply")
+    r = c.ask("MIGRATE_REQ", "99")
+    check(r == ("ERROR", "Job 99 does not exist"), "migrate of an unknown job is an error (%s)" % r[1])
 
     print("non-blocking")
     stall = Peer(); stall.s.sendall(b"\x00\x00")            # half a header, then silence
